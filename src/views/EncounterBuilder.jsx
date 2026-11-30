@@ -6,7 +6,10 @@ import SpellcastingBlock from '../components/SpellcastingBlock';
 import AttacksBlock from '../components/AttacksBlock';
 import MonsterTraitsBlock from '../components/MonsterTraitsBlock';
 import AbilityGrid from '../components/AbilityGrid';
-import { normalizeMonster, hasDefenses, otherSpeeds } from '../utils/helpers';
+import FormattedText from '../components/FormattedText';
+import BulletTextarea from '../components/BulletTextarea';
+import StrategyView, { CollapsibleSection } from '../components/StrategyBlock';
+import { normalizeMonster, hasDefenses, otherSpeeds, hasStrategy } from '../utils/helpers';
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -85,6 +88,12 @@ const IconEdit = () => (
     <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" />
   </svg>
 );
+const IconStrategy = () => (
+  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M9 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-4" />
+    <path d="M14 3h7v7" /><path d="M21 3l-9 9" />
+  </svg>
+);
 const IconX = () => (
   <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
     <line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" />
@@ -111,6 +120,7 @@ function FilterPill({ label, active, onClick }) {
 // ─── Monster Card Modal ───────────────────────────────────────────────────────
 
 function MonsterCard({ monster, onClose, onAdd, onEdit }) {
+  const [strategyOpen, setStrategyOpen] = useState(false);
   const m = normalizeMonster(monster);
 
   return (
@@ -170,9 +180,26 @@ function MonsterCard({ monster, onClose, onAdd, onEdit }) {
       {m.notes && (
         <div style={{ marginBottom: 20 }}>
           <div className="section-heading" style={{ marginTop: 0 }}>Notes & Traits</div>
-          <p style={{ fontSize: 13, color: 'var(--text2)', lineHeight: 1.7, whiteSpace: 'pre-wrap' }}>{m.notes}</p>
+          <FormattedText text={m.notes} fontSize={13} />
         </div>
       )}
+
+      <div style={{ marginBottom: 20 }}>
+        <CollapsibleSection
+          title="Strategy"
+          open={strategyOpen}
+          onToggle={() => setStrategyOpen(o => !o)}
+          badges={!hasStrategy(m.strategy) && <span style={{ fontSize: 11, color: 'var(--text3)' }}>None yet</span>}
+          actions={onEdit && (
+            <button className="btn btn-ghost btn-sm" style={{ fontSize: 11, padding: '2px 8px' }}
+              onClick={() => { onClose(); onEdit(m, 'Strategy'); }}>
+              {hasStrategy(m.strategy) ? 'Edit' : '+ Add strategy'}
+            </button>
+          )}
+        >
+          <StrategyView strategy={m.strategy} fontSize={13} emptyText="No library strategy for this monster yet." />
+        </CollapsibleSection>
+      </div>
 
       <div style={{ paddingTop: 12, borderTop: '1px solid var(--border)', display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
         {onEdit && (
@@ -185,6 +212,65 @@ function MonsterCard({ monster, onClose, onAdd, onEdit }) {
       </div>
     </Modal>
   );
+}
+
+// ─── Per-instance strategy panel (under a monster entry) ─────────────────────
+
+function instanceName(entry, i) {
+  const count = entry.count || 1;
+  return count > 1 ? `${entry.name} ${i + 1}` : entry.name;
+}
+
+function EntryStrategyPanel({ entry, onChangeInstance, onEditLibrary }) {
+  const count = entry.count || 1;
+  const notes = entry.instanceStrategies ?? {};
+  const libHas = hasStrategy(entry.monster?.strategy);
+
+  return (
+    <div style={{ padding: '4px 12px 12px', display: 'flex', flexDirection: 'column', gap: 10 }}>
+      <CollapsibleSection
+        title="Library strategy"
+        badges={!libHas && <span style={{ fontSize: 11, color: 'var(--text3)' }}>None</span>}
+        actions={
+          <button className="btn btn-ghost btn-sm" style={{ fontSize: 11, padding: '2px 8px' }}
+            onClick={onEditLibrary}>
+            {libHas ? 'Edit' : '+ Add'}
+          </button>
+        }
+      >
+        <StrategyView strategy={entry.monster?.strategy} emptyText="No library strategy yet." stacked />
+      </CollapsibleSection>
+
+      <div>
+        <div className="section-heading" style={{ marginTop: 0, marginBottom: 4 }}>This encounter</div>
+        <div style={{ fontSize: 11, color: 'var(--text3)', marginBottom: 8, lineHeight: 1.4 }}>
+          Adds to the library strategy for each creature. Library edits won't overwrite these.
+        </div>
+        <div className="instance-strategy-list">
+          {Array.from({ length: count }, (_, i) => (
+            <div key={i}>
+              <div className="instance-strategy-name">{instanceName(entry, i)}</div>
+              <BulletTextarea
+                compact
+                rows={2}
+                value={notes[i] ?? ''}
+                placeholder="e.g. • Hides behind the altar until a PC reaches the shaman"
+                onChange={val => onChangeInstance(entry.id, i, val)}
+              />
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function countInstancePlans(entry) {
+  const count = entry.count || 1;
+  const notes = entry.instanceStrategies ?? {};
+  let n = 0;
+  for (let i = 0; i < count; i++) if ((notes[i] ?? '').trim()) n++;
+  return n;
 }
 
 // ─── Encounter sidebar item ───────────────────────────────────────────────────
@@ -264,6 +350,17 @@ export default function EncounterBuilder({
   const [previewMonster, setPreviewMonster] = useState(null);
   const [monsterEditing, setMonsterEditing] = useState(null);
   const [playerEditing, setPlayerEditing]   = useState(null);
+  const [monsterEditTab, setMonsterEditTab] = useState('Stats');
+  const [strategyOpenIds, setStrategyOpenIds] = useState({}); // { [entryId]: true }
+
+  function editMonster(m, tab = 'Stats') {
+    setMonsterEditTab(tab);
+    setMonsterEditing(m);
+  }
+
+  function toggleEntryStrategy(id) {
+    setStrategyOpenIds(prev => ({ ...prev, [id]: !prev[id] }));
+  }
 
   const allTypes = useMemo(() => {
     const types = [...new Set(monsters.map(m => m.type).filter(Boolean))].sort();
@@ -389,6 +486,16 @@ export default function EncounterBuilder({
     );
   }
 
+  // Per-instance strategy notes live on the entry (not the monster snapshot), keyed by
+  // instance index, so syncing from the library never overwrites them.
+  function setInstanceStrategy(entryId, index, text) {
+    updateEntries(entries => entries.map(e =>
+      e.id === entryId
+        ? { ...e, instanceStrategies: { ...(e.instanceStrategies ?? {}), [index]: text } }
+        : e
+    ));
+  }
+
   function clearEntries() {
     if (!activeEncounter?.entries?.length) return;
     if (!confirm('Clear all combatants from this encounter?')) return;
@@ -435,7 +542,7 @@ export default function EncounterBuilder({
           monster={previewMonster}
           onClose={() => setPreviewMonster(null)}
           onAdd={activeEncounter ? () => addMonster(previewMonster) : null}
-          onEdit={m => setMonsterEditing(m)}
+          onEdit={(m, tab) => editMonster(m, tab)}
         />
       )}
 
@@ -446,6 +553,7 @@ export default function EncounterBuilder({
         >
           <MonsterForm
             initial={monsterEditing === 'new' ? null : monsterEditing}
+            initialTab={monsterEditTab}
             onSave={saveMonster}
             onClose={() => setMonsterEditing(null)}
           />
@@ -547,7 +655,7 @@ export default function EncounterBuilder({
               {/* Monsters */}
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
                 <span className="section-heading" style={{ margin: 0 }}>Monster Library</span>
-                <button className="btn btn-ghost btn-sm" onClick={() => setMonsterEditing('new')}>+ New Monster</button>
+                <button className="btn btn-ghost btn-sm" onClick={() => editMonster('new')}>+ New Monster</button>
               </div>
 
               <div style={{ marginBottom: 10 }}>
@@ -597,7 +705,7 @@ export default function EncounterBuilder({
                         </div>
                       </div>
                       <button className="btn-icon" title="Edit monster"
-                        onClick={e => { e.stopPropagation(); setMonsterEditing(m); }}>
+                        onClick={e => { e.stopPropagation(); editMonster(m); }}>
                         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                           <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
                           <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" />
@@ -655,27 +763,65 @@ export default function EncounterBuilder({
                       <button className="btn-icon danger" onClick={() => removeEntry(e.id)} title="Remove"><IconX /></button>
                     </div>
                   ))}
-                  {monsterEntries.map(e => (
-                    <div className="list-row" key={e.id}>
-                      <div className="combatant-dot dot-monster"
-                        style={{ flexShrink: 0, ...(e.monster?.isAlly ? { background: 'var(--green)' } : {}) }} />
-                      <div className="list-row-main" style={{ cursor: 'pointer' }}
-                        onClick={() => setPreviewMonster(e.monster)}>
-                        <div className="list-row-title">{e.name}</div>
-                        <div className="list-row-sub">
-                          {e.monster?.isAlly ? 'Ally · ' : ''}CR {crLabel(e.monster?.cr)} · {e.monster?.hp ?? '—'} HP · {e.monster?.ac ?? '—'} AC
+                  {monsterEntries.map(e => {
+                    const open  = !!strategyOpenIds[e.id];
+                    const plans = countInstancePlans(e);
+                    const libHas = hasStrategy(e.monster?.strategy);
+                    return (
+                      <div key={e.id} style={{ borderBottom: '1px solid var(--border)' }}>
+                        <div className="list-row" style={{ borderBottom: 'none' }}>
+                          <div className="combatant-dot dot-monster"
+                            style={{ flexShrink: 0, ...(e.monster?.isAlly ? { background: 'var(--green)' } : {}) }} />
+                          <div className="list-row-main" style={{ cursor: 'pointer' }}
+                            onClick={() => setPreviewMonster(e.monster)}>
+                            <div className="list-row-title">{e.name}</div>
+                            <div className="list-row-sub">
+                              {e.monster?.isAlly ? 'Ally · ' : ''}CR {crLabel(e.monster?.cr)} · {e.monster?.hp ?? '—'} HP · {e.monster?.ac ?? '—'} AC
+                            </div>
+                          </div>
+                          <div className="list-row-right">
+                            <div className="stepper">
+                              <button className="stepper-btn" onClick={() => changeCount(e.id, -1)}>−</button>
+                              <span className="stepper-val">{e.count}</span>
+                              <button className="stepper-btn" onClick={() => changeCount(e.id, +1)}>+</button>
+                            </div>
+                          </div>
+                          <button className="btn-icon danger" onClick={() => removeEntry(e.id)} title="Remove"><IconX /></button>
                         </div>
+                        <button
+                          type="button"
+                          onClick={() => toggleEntryStrategy(e.id)}
+                          style={{
+                            display: 'flex', alignItems: 'center', gap: 6, width: '100%',
+                            padding: '0 12px 8px 30px', border: 'none', background: 'none', cursor: 'pointer',
+                            fontFamily: 'DM Sans, sans-serif', fontSize: 11, fontWeight: 600,
+                            color: open ? 'var(--accent)' : 'var(--text3)',
+                          }}
+                          title="Library strategy and per-creature plans for this encounter"
+                        >
+                          <IconStrategy />
+                          Strategy
+                          {libHas && <span style={{ fontWeight: 400 }}>· library</span>}
+                          {plans > 0 && <span style={{ fontWeight: 400 }}>· {plans} plan{plans !== 1 ? 's' : ''}</span>}
+                          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                            strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"
+                            style={{ marginLeft: 'auto', transform: open ? 'rotate(180deg)' : 'none', transition: 'transform 0.15s' }}>
+                            <polyline points="6 9 12 15 18 9" />
+                          </svg>
+                        </button>
+                        {open && (
+                          <EntryStrategyPanel
+                            entry={e}
+                            onChangeInstance={setInstanceStrategy}
+                            onEditLibrary={() => {
+                              const lib = monsters.find(m => m.id === e.sourceId) ?? e.monster;
+                              editMonster(lib, 'Strategy');
+                            }}
+                          />
+                        )}
                       </div>
-                      <div className="list-row-right">
-                        <div className="stepper">
-                          <button className="stepper-btn" onClick={() => changeCount(e.id, -1)}>−</button>
-                          <span className="stepper-val">{e.count}</span>
-                          <button className="stepper-btn" onClick={() => changeCount(e.id, +1)}>+</button>
-                        </div>
-                      </div>
-                      <button className="btn-icon danger" onClick={() => removeEntry(e.id)} title="Remove"><IconX /></button>
-                    </div>
-                  ))}
+                    );
+                  })}
                   <div style={{ padding: '10px 12px', borderTop: '1px solid var(--border)', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
                     <span style={{ fontSize: 12, color: 'var(--text3)' }}>
                       {entries.length} combatant{entries.length !== 1 ? 's' : ''}

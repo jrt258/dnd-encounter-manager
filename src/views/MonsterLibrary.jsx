@@ -5,7 +5,9 @@ import SpellcastingBlock from '../components/SpellcastingBlock';
 import AttacksBlock from '../components/AttacksBlock';
 import MonsterTraitsBlock from '../components/MonsterTraitsBlock';
 import AbilityGrid from '../components/AbilityGrid';
-import { uid, hasDefenses, speedText } from '../utils/helpers';
+import FormattedText from '../components/FormattedText';
+import StrategyView, { CollapsibleSection } from '../components/StrategyBlock';
+import { uid, hasDefenses, speedText, hasStrategy } from '../utils/helpers';
 
 const CR_BRACKETS = [
   { label: 'All CR', value: 'all' },
@@ -79,6 +81,7 @@ export default function MonsterLibrary({ monsters, setMonsters, externalEditing,
   const [filterType, setFilterType] = useState('all');
   const [filterCr, setFilterCr]     = useState('all');
   const [filterAlly, setFilterAlly] = useState(false);
+  const [editTab, setEditTab]       = useState('Stats');   // tab the edit form opens on
 
   const allTypes = useMemo(() => {
     const types = [...new Set(monsters.map(m => m.type).filter(Boolean))].sort();
@@ -86,9 +89,10 @@ export default function MonsterLibrary({ monsters, setMonsters, externalEditing,
   }, [monsters]);
 
   const effectiveEditing = externalEditing ?? editing;
-  const setEffectiveEditing = (val) => {
+  const setEffectiveEditing = (val, tab = 'Stats') => {
     if (setExternalEditing) setExternalEditing(val);
     setEditing(val);
+    setEditTab(tab);
   };
 
   function handleSort(col) {
@@ -334,7 +338,7 @@ export default function MonsterLibrary({ monsters, setMonsters, externalEditing,
                             {m.notes && (
                               <div>
                                 <div className="section-heading" style={{ marginTop: 0 }}>Notes</div>
-                                <p style={{ fontSize: 12, color: 'var(--text2)', lineHeight: 1.6, whiteSpace: 'pre-wrap' }}>{m.notes}</p>
+                                <FormattedText text={m.notes} fontSize={12} />
                               </div>
                             )}
                           </div>
@@ -352,6 +356,27 @@ export default function MonsterLibrary({ monsters, setMonsters, externalEditing,
                               </div>
                             )}
                           </div>
+                          </div>
+
+                          {/* Strategy — full width under the stat block, collapsed by default */}
+                          <div style={{ marginTop: 20 }}>
+                            <CollapsibleSection
+                              title="Strategy"
+                              badges={!hasStrategy(m.strategy) && (
+                                <span style={{ fontSize: 11, color: 'var(--text3)' }}>None yet</span>
+                              )}
+                              actions={
+                                <button className="btn btn-ghost btn-sm" style={{ fontSize: 11, padding: '2px 8px' }}
+                                  onClick={() => setEffectiveEditing(m, 'Strategy')}>
+                                  {hasStrategy(m.strategy) ? 'Edit' : '+ Add strategy'}
+                                </button>
+                              }
+                            >
+                              <StrategyView
+                                strategy={m.strategy}
+                                emptyText="No strategy yet. Use + Add strategy to write how this monster fights."
+                              />
+                            </CollapsibleSection>
                           </div>
                         </div>
                       </td>
@@ -375,6 +400,7 @@ export default function MonsterLibrary({ monsters, setMonsters, externalEditing,
         >
           <MonsterForm
             initial={effectiveEditing === 'new' ? null : effectiveEditing}
+            initialTab={editTab}
             onSave={saveMonster}
             onClose={() => setEffectiveEditing(null)}
           />
