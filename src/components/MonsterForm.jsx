@@ -6,11 +6,13 @@ import MonsterDefensesEditor from './MonsterDefensesEditor'
 import NumberInput from './NumberInput'
 import SavingThrows from './SavingThrows'
 import OtherSpeedsEditor from './OtherSpeedsEditor'
-import { MONSTER_SIZES, MONSTER_TYPES, EMPTY_MONSTER, normalizeMonster } from '../utils/helpers'
+import BulletTextarea from './BulletTextarea'
+import StrategyEditor from './StrategyEditor'
+import { MONSTER_SIZES, MONSTER_TYPES, EMPTY_MONSTER, normalizeMonster, hasStrategy } from '../utils/helpers'
 
-const TABS = ['Stats', 'Skills & Defenses', 'Attacks', 'Spells', 'Notes']
+const TABS = ['Stats', 'Skills & Defenses', 'Attacks', 'Spells', 'Notes', 'Strategy']
 
-export default function MonsterForm({ initial, onSave, onClose }) {
+export default function MonsterForm({ initial, onSave, onClose, initialTab = 'Stats' }) {
   const [data, setData] = useState(() => normalizeMonster({
     ...EMPTY_MONSTER,
     spells: [],
@@ -27,7 +29,7 @@ export default function MonsterForm({ initial, onSave, onClose }) {
     // instead of silently becoming Medium when it's edited.
     size: initial ? (initial.size ?? '') : EMPTY_MONSTER.size,
   }))
-  const [tab, setTab] = useState('Stats')
+  const [tab, setTab] = useState(TABS.includes(initialTab) ? initialTab : 'Stats')
 
   const set = (field, val) => setData(d => ({ ...d, [field]: val }))
   const merge = changes => setData(d => ({ ...d, ...changes }))
@@ -44,7 +46,9 @@ export default function MonsterForm({ initial, onSave, onClose }) {
     // Monsters don't use spell slots; drop the Spellcasting entry if no spells remain.
     const { spellSlots, ...rest } = data
     const spellcasting = (rest.spells?.length ?? 0) > 0 ? rest.spellcasting : null
-    onSave({ ...rest, spellcasting, maxHp: data.hp })
+    // Store null rather than an all-empty strategy object.
+    const strategy = hasStrategy(rest.strategy) ? rest.strategy : null
+    onSave({ ...rest, spellcasting, strategy, maxHp: data.hp })
   }
 
   const badge = n => (
@@ -86,6 +90,7 @@ export default function MonsterForm({ initial, onSave, onClose }) {
             {t === 'Skills & Defenses' && defenseCount > 0 && badge(defenseCount)}
             {t === 'Attacks' && data.attacks?.length > 0 && badge(data.attacks.length)}
             {t === 'Spells' && data.spells?.length > 0 && badge(data.spells.length)}
+            {t === 'Strategy' && hasStrategy(data.strategy) && <span className="tab-dot" />}
           </button>
         ))}
       </div>
@@ -252,13 +257,21 @@ export default function MonsterForm({ initial, onSave, onClose }) {
       {tab === 'Notes' && (
         <div>
           <div className="field-label" style={{ marginBottom: 6 }}>Notes / Traits / Special Abilities</div>
-          <textarea
+          <BulletTextarea
             rows={8}
             value={data.notes}
             placeholder="Describe special traits, legendary actions, lair actions..."
-            onChange={e => set('notes', e.target.value)}
+            onChange={val => set('notes', val)}
           />
         </div>
+      )}
+
+      {/* Strategy tab */}
+      {tab === 'Strategy' && (
+        <StrategyEditor
+          strategy={data.strategy}
+          onChange={val => set('strategy', val)}
+        />
       )}
 
       {/* Footer */}

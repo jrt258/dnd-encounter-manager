@@ -296,7 +296,89 @@ export const EMPTY_MONSTER = {
   spells: [],
   spellcasting: null,
   notes: '',
+  strategy: null,           // see EMPTY_STRATEGY; null = no strategy written yet
   isAlly: false,
+}
+
+// ─── Monster strategy (DM tactics reminders) ─────────────────────────────────
+
+export const EMPTY_STRATEGY = {
+  notes: '',           // free text, supports bullet lines
+  retreatAt: null,     // HP % at or below which it retreats (null = no HP trigger)
+  retreatNote: '',     // other retreat conditions, e.g. "when outnumbered"
+  woundedAt: null,     // HP % at or below which its behavior changes
+  woundedNote: '',     // what it does differently once wounded
+  opening: '',         // opening move / how it engages
+  targetPriority: '',  // who it goes after
+  positioning: '',     // where it wants to be
+  actionEconomy: '',   // bonus actions / reactions / legendary actions to always use
+  parley: '',          // surrender / parley behavior
+}
+
+// Text fields, in display order. Thresholds are handled separately.
+export const STRATEGY_TEXT_FIELDS = [
+  { key: 'opening',        label: 'Opening Move',          placeholder: 'e.g. Ambushes from hiding; opens with Javelins before closing in' },
+  { key: 'targetPriority', label: 'Target Priority',       placeholder: 'e.g. Isolated or lightly armored PCs; spellcasters first' },
+  { key: 'positioning',    label: 'Positioning & Terrain', placeholder: 'e.g. Stays in dim light, uses cover, fights near allies' },
+  { key: 'actionEconomy',  label: 'Action Economy',        placeholder: 'e.g. Always uses Nimble Escape (bonus action) to Disengage or Hide' },
+  { key: 'parley',         label: 'Surrender / Parley',    placeholder: 'e.g. Begs for mercy if captured; will sell out its boss' },
+]
+
+// Ammann's two recurring thresholds, plus "custom".
+export const THRESHOLD_PRESETS = [
+  { value: 70, label: 'Moderately wounded (≤70%)' },
+  { value: 40, label: 'Seriously wounded (≤40%)' },
+]
+
+export function thresholdLabel(pct) {
+  if (pct === null || pct === undefined || pct === '') return ''
+  const preset = THRESHOLD_PRESETS.find(p => p.value === Number(pct))
+  return preset ? preset.label : `≤${pct}% HP`
+}
+
+// Fill in any missing strategy keys. Accepts null/undefined.
+export function normalizeStrategy(strategy) {
+  return { ...EMPTY_STRATEGY, ...(strategy ?? {}) }
+}
+
+function hasPct(v) {
+  return v !== null && v !== undefined && v !== '' && !isNaN(Number(v))
+}
+
+// True when any strategy field has content.
+export function hasStrategy(strategy) {
+  if (!strategy) return false
+  const s = normalizeStrategy(strategy)
+  if (s.notes.trim()) return true
+  if (hasPct(s.retreatAt) || s.retreatNote.trim()) return true
+  if (hasPct(s.woundedAt) || s.woundedNote.trim()) return true
+  return STRATEGY_TEXT_FIELDS.some(f => (s[f.key] ?? '').trim())
+}
+
+// Which HP thresholds a creature has crossed. A creature at 0 HP triggers none.
+export function strategyTriggers(strategy, currentHp, maxHp) {
+  const s = normalizeStrategy(strategy)
+  if (!maxHp || currentHp <= 0) return { retreat: false, wounded: false }
+  const pct = (currentHp / maxHp) * 100
+  return {
+    retreat: hasPct(s.retreatAt) && pct <= Number(s.retreatAt),
+    wounded: hasPct(s.woundedAt) && pct <= Number(s.woundedAt),
+  }
+}
+
+// ─── Bullet text ─────────────────────────────────────────────────────────────
+
+// A bullet line starts with optional indentation and then *, - or •, then a space.
+export const BULLET_LINE = /^(\s*)([*\-•])\s(.*)$/
+
+// Split text into display blocks: { type: 'bullet', level, text } | { type: 'text', text } | { type: 'blank' }
+export function parseBulletText(text = '') {
+  return String(text).split('\n').map(line => {
+    const m = line.match(BULLET_LINE)
+    if (m) return { type: 'bullet', level: Math.floor(m[1].replace(/\t/g, '  ').length / 2), text: m[3] }
+    if (!line.trim()) return { type: 'blank' }
+    return { type: 'text', text: line }
+  })
 }
 
 export const EMPTY_PLAYER = {

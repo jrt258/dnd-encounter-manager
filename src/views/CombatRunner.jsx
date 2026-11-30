@@ -1,16 +1,20 @@
-import { useState, useRef, useCallback } from 'react';
+import { useState, useRef, useCallback, useEffect } from 'react';
 import Modal from '../components/Modal';
 import MonsterForm from '../components/MonsterForm';
 import SpellcastingBlock from '../components/SpellcastingBlock';
 import AttacksBlock from '../components/AttacksBlock';
 import MonsterTraitsBlock from '../components/MonsterTraitsBlock';
 import AbilityGrid from '../components/AbilityGrid';
+import FormattedText from '../components/FormattedText';
+import BulletTextarea from '../components/BulletTextarea';
+import StrategyView, { CollapsibleSection, TriggerChips } from '../components/StrategyBlock';
 import {
   normalizeMonster, isLimitedSpell, spellFrequencyLabel, spellDefenseLine, SPELL_ACTION_TYPES,
   normalizeAttack, attackDamageParts, attackDamageText, attackKindLabel, attackReachText,
   multiattackText, multiattackSpellOptions, numberWord, diceAverage, rollDiceExpr,
   applyDamageDefenses, damageResponse, DAMAGE_RESPONSE_LABELS, damageTypeFromText,
   damageTypeLabel, hasDefenses, hasOtherSpeeds, speedText,
+  hasStrategy, strategyTriggers,
 } from '../utils/helpers';
 
 // ─── Constants ────────────────────────────────────────────────────────────────
@@ -176,6 +180,9 @@ function buildCombatants(entries) {
           attacks: m.attacks ?? [],
           spells: m.spells ?? [],
           notes: m.notes ?? '',
+          strategy: m.strategy ?? null,
+          // Per-creature plan from the encounter builder (adds to the library strategy)
+          instanceStrategy: entry.instanceStrategies?.[i] ?? '',
           abilities: m.abilities ?? null,
           expanded: false,
           cr: m.cr,
@@ -245,6 +252,7 @@ function applyTemplateToCombatant(c, rawTmpl) {
     attacks: tmpl.attacks ?? [],
     spells,
     notes: tmpl.notes ?? '',
+    strategy: tmpl.strategy ?? null,   // library strategy updates; instanceStrategy is kept via ...c
     abilities: tmpl.abilities ?? null,
     cr: tmpl.cr,
     template: JSON.parse(JSON.stringify(tmpl)),
@@ -270,6 +278,7 @@ function combatantToMonster(c) {
     spells: c.spells ?? [],
     spellcasting: c.spellcasting ?? base.spellcasting ?? null,
     notes: c.notes ?? '',
+    strategy: c.strategy ?? base.strategy ?? null,
     cr: c.cr ?? base.cr,
   };
 }
@@ -572,11 +581,69 @@ function CombatantExpand({ c, onUpdate, onToggleSlot, onToggleCondition, onSetSp
           {c.notes && (
             <div className="expand-section" style={{ marginTop: 14 }}>
               <div className="expand-section-title">Notes</div>
-              <p style={{ fontSize: 12, color: 'var(--text2)', lineHeight: 1.6 }}>{c.notes}</p>
+              <FormattedText text={c.notes} fontSize={12} />
             </div>
           )}
         </div>
       </div>
+    </div>
+  );
+}
+
+// ─── Strategy strip (under a monster's row) ──────────────────────────────────
+// Opens automatically on the monster's turn; the DM can still collapse/expand it.
+// The per-creature plan can be edited here for this combat only.
+
+function CombatStrategy({ c, open, onToggle, triggers, onChangeInstance }) {
+  const [editing, setEditing] = useState(false);
+  const libHas = hasStrategy(c.strategy);
+  const instHas = !!(c.instanceStrategy && c.instanceStrategy.trim());
+
+  return (
+    <div className="combat-strategy">
+      <CollapsibleSection
+        title="Strategy"
+        open={open}
+        onToggle={onToggle}
+        highlight={triggers.retreat || triggers.wounded}
+        badges={
+          <>
+            <TriggerChips triggers={triggers} />
+            {instHas && !open && (
+              <span style={{ fontSize: 11, color: 'var(--text3)' }}>· has plan</span>
+            )}
+          </>
+        }
+        actions={
+          <button className="btn btn-ghost btn-sm" style={{ fontSize: 11, padding: '2px 8px' }}
+            onClick={() => { if (!open) onToggle(); setEditing(e => !e); }}
+            title="Edit this creature's plan for this combat only">
+            {editing ? 'Done' : instHas ? 'Edit plan' : '+ Plan'}
+          </button>
+        }
+      >
+        <StrategyView
+          strategy={libHas ? c.strategy : null}
+          instanceNote={editing ? '' : c.instanceStrategy}
+          instanceLabel={`Plan for ${c.name}`}
+          triggers={triggers}
+          emptyText={editing ? undefined : 'No strategy yet.'}
+        />
+        {editing && (
+          <div style={{ marginTop: libHas ? 10 : 0 }}>
+            <div className="strategy-instance-label" style={{ marginBottom: 4 }}>
+              Plan for {c.name} <span style={{ fontWeight: 400, textTransform: 'none', letterSpacing: 0, color: 'var(--text3)' }}>(this combat only)</span>
+            </div>
+            <BulletTextarea
+              compact
+              rows={3}
+              autoFocus
+              value={c.instanceStrategy ?? ''}
+              onChange={onChangeInstance}
+            />
+          </div>
+        )}
+      </CollapsibleSection>
     </div>
   );
 }
@@ -1818,8 +1885,12 @@ export default function CombatRunner({
       setTurnIdx(next);
       setRound(newRound);
       if (prev[next]) addLog(`${prev[next].name}'s turn`, newRound);
-      // Clear actsNextTurn for the combatant now taking their turn
-      return prev.map((c, i) => i === next && c.actsNextTurn ? { ...c, actsNextTurn: false } : c);
+      // Clear actsNextTurn for the combatant now taking their turn, and reset
+      // manual strategy open/closed choices so the new active monster auto-opens.
+      return prev.map((c, i) => {
+        const cleared = c.strategyOpen === undefined ? c : { ...c, strategyOpen: undefined };
+        return i === next && cleared.actsNextTurn ? { ...cleared, actsNextTurn: false } : cleared;
+      });
     });
   }
 
@@ -1837,6 +1908,7 @@ export default function CombatRunner({
       safety++;
     } while ((combatants[prev].maxHp - combatants[prev].damage) <= 0 && safety < combatants.length);
     if (newRound < 1) return;
+    setCombatants(list => list.map(c => c.strategyOpen === undefined ? c : { ...c, strategyOpen: undefined }));
     setTurnIdx(prev);
     setRound(newRound);
     addLog(`↩ Back to ${combatants[prev].name}'s turn`, newRound);
@@ -1918,6 +1990,43 @@ export default function CombatRunner({
   function toggleExpanded(id) {
     setCombatants(prev => prev.map(c => c.id === id ? { ...c, expanded: !c.expanded } : c));
   }
+
+  // Strategy strip: open by default on the active turn; a manual toggle wins until the turn changes.
+  function toggleStrategy(id, currentlyOpen) {
+    setCombatants(prev => prev.map(c => c.id === id ? { ...c, strategyOpen: !currentlyOpen } : c));
+  }
+
+  // Log a reminder the moment a monster crosses its Retreat or When Wounded threshold.
+  // The first pass after mounting (e.g. returning from another tab mid-combat) only
+  // records what's already crossed, so reminders aren't logged twice.
+  const crossedRef = useRef(new Set());
+  const crossedReady = useRef(false);
+  useEffect(() => {
+    if (screen !== 'combat') { crossedRef.current = new Set(); crossedReady.current = true; return; }
+    const silent = !crossedReady.current;
+    crossedReady.current = true;
+    const now = new Set();
+    for (const c of combatants) {
+      if (c.type !== 'monster' || !c.strategy) continue;
+      const t = strategyTriggers(c.strategy, c.maxHp - c.damage, c.maxHp);
+      const s = c.strategy;
+      if (t.wounded) {
+        const key = `${c.id}:wounded`;
+        now.add(key);
+        if (!silent && !crossedRef.current.has(key)) {
+          addLog(`⚠️ ${c.name} is wounded${s.woundedNote ? ` — ${s.woundedNote}` : ''}`, round);
+        }
+      }
+      if (t.retreat) {
+        const key = `${c.id}:retreat`;
+        now.add(key);
+        if (!silent && !crossedRef.current.has(key)) {
+          addLog(`🏃 ${c.name} hits its retreat threshold${s.retreatNote ? ` — ${s.retreatNote}` : ''}`, round);
+        }
+      }
+    }
+    crossedRef.current = now;
+  }, [combatants, screen, round]);
 
   // ── Library sync / per-instance edit / push ────────────────────────────────
 
@@ -2043,6 +2152,8 @@ export default function CombatRunner({
       attacks: monsterTemplate.attacks ?? [],
       spells: monsterTemplate.spells ?? [],
       notes: monsterTemplate.notes ?? '',
+      strategy: monsterTemplate.strategy ?? null,
+      instanceStrategy: '',
       abilities: monsterTemplate.abilities ?? null,
       expanded: false,
       cr: monsterTemplate.cr,
@@ -2244,6 +2355,12 @@ export default function CombatRunner({
             const hpPct     = c.maxHp > 0 ? currentHp / c.maxHp : 0;
             const isActive  = idx === turnIdx;
             const isDead    = currentHp <= 0;
+            const showStrategy = c.type === 'monster'
+              && (hasStrategy(c.strategy) || !!(c.instanceStrategy && c.instanceStrategy.trim()));
+            const triggers  = c.type === 'monster'
+              ? strategyTriggers(c.strategy, currentHp, c.maxHp)
+              : { retreat: false, wounded: false };
+            const strategyOpen = c.strategyOpen ?? (isActive && !isDead);
 
             return (
               <div
@@ -2286,6 +2403,7 @@ export default function CombatRunner({
                       {c.isAlly && (
                         <span className="tag tag-green" style={{ fontSize: 9 }}>Ally</span>
                       )}
+                      <TriggerChips triggers={triggers} />
                       {c.actsNextTurn && (
                         <span style={{
                           fontSize: 10, fontWeight: 600, letterSpacing: '0.04em',
@@ -2379,6 +2497,16 @@ export default function CombatRunner({
                     </svg>
                   </div>
                 </div>
+
+                {showStrategy && (
+                  <CombatStrategy
+                    c={c}
+                    open={strategyOpen}
+                    onToggle={() => toggleStrategy(c.id, strategyOpen)}
+                    triggers={triggers}
+                    onChangeInstance={val => updateCombatant(c.id, { instanceStrategy: val })}
+                  />
+                )}
 
                 {c.expanded && (
                   <CombatantExpand c={c} onUpdate={updateCombatant}
