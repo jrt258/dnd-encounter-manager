@@ -1918,6 +1918,16 @@ export default function CombatRunner({
     setCombatants(prev => prev.map(c => c.id === id ? { ...c, ...changes } : c));
   }
 
+  // Kill button: drop a combatant straight to 0 HP (and clear temp HP). It then
+  // uses the normal "dead" handling — greyed out, skipped by Next/Prev Turn and
+  // left out of target lists. Healing it in the expanded panel brings it back.
+  function killCombatant(id) {
+    const c = combatants.find(x => x.id === id);
+    if (!c || (c.maxHp - c.damage) <= 0) return;
+    setCombatants(prev => prev.map(x => x.id === id ? { ...x, damage: x.maxHp, tempHp: 0, actsNextTurn: false } : x));
+    addLog(`💀 ${c.name} was killed`, round);
+  }
+
   // conditions are now { id, turns } objects
   function toggleCondition(id, condId, turns) {
     setCombatants(prev => prev.map(c => {
@@ -2473,6 +2483,15 @@ export default function CombatRunner({
                       title="Use an action or attack"
                     >
                       Action
+                    </button>
+                    <button
+                      className="btn btn-ghost btn-sm"
+                      style={{ fontSize: 11, fontWeight: 700, letterSpacing: '0.04em', marginLeft: 4, color: isDead ? 'var(--text3)' : 'var(--accent)' }}
+                      disabled={isDead}
+                      onClick={() => killCombatant(c.id)}
+                      title={isDead ? 'Already down' : 'Kill — drop to 0 HP and remove from the turn order (heal to revive)'}
+                    >
+                      Kill
                     </button>
                   </div>
 
