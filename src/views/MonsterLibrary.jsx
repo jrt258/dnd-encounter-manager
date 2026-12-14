@@ -3,6 +3,7 @@ import MonsterForm from '../components/MonsterForm';
 import Modal from '../components/Modal';
 import SpellcastingBlock from '../components/SpellcastingBlock';
 import AttacksBlock from '../components/AttacksBlock';
+import RechargeBlock from '../components/RechargeBlock';
 import MonsterTraitsBlock from '../components/MonsterTraitsBlock';
 import AbilityGrid from '../components/AbilityGrid';
 import FormattedText from '../components/FormattedText';
@@ -116,6 +117,7 @@ export default function MonsterLibrary({ monsters, setMonsters, externalEditing,
         extraDamage: (a.extraDamage ?? []).map(p => ({ ...p, id: uid() })),
       })),
       spells: (copy.spells ?? []).map(s => ({ ...s, id: uid() })),
+      rechargeAbilities: (copy.rechargeAbilities ?? []).map(r => ({ ...r, id: uid() })),
       isClone: true,
     });
   }
@@ -347,6 +349,12 @@ export default function MonsterLibrary({ monsters, setMonsters, externalEditing,
                               <div>
                                 <div className="section-heading" style={{ marginTop: 0 }}>Attacks</div>
                                 <AttacksBlock attacks={m.attacks ?? []} multiattack={m.multiattack} ownerName={m.name} spells={m.spells ?? []} spellcasting={m.spellcasting} />
+                              </div>
+                            )}
+                            {m.rechargeAbilities?.length > 0 && (
+                              <div>
+                                <div className="section-heading" style={{ marginTop: 0 }}>Recharge Abilities</div>
+                                <RechargeBlock abilities={m.rechargeAbilities} />
                               </div>
                             )}
                             {m.spells?.length > 0 && (

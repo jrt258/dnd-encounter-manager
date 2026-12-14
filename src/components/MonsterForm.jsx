@@ -8,15 +8,17 @@ import SavingThrows from './SavingThrows'
 import OtherSpeedsEditor from './OtherSpeedsEditor'
 import BulletTextarea from './BulletTextarea'
 import StrategyEditor from './StrategyEditor'
+import RechargeEditor from './RechargeEditor'
 import { MONSTER_SIZES, MONSTER_TYPES, EMPTY_MONSTER, normalizeMonster, hasStrategy } from '../utils/helpers'
 
-const TABS = ['Stats', 'Skills & Defenses', 'Attacks', 'Spells', 'Notes', 'Strategy']
+const TABS = ['Stats', 'Skills & Defenses', 'Attacks', 'Recharge', 'Spells', 'Notes', 'Strategy']
 
 export default function MonsterForm({ initial, onSave, onClose, initialTab = 'Stats' }) {
   const [data, setData] = useState(() => normalizeMonster({
     ...EMPTY_MONSTER,
     spells: [],
     attacks: [],
+    rechargeAbilities: [],
     skills: [],
     saves: {},
     speeds: {},
@@ -89,6 +91,7 @@ export default function MonsterForm({ initial, onSave, onClose, initialTab = 'St
             {t}
             {t === 'Skills & Defenses' && defenseCount > 0 && badge(defenseCount)}
             {t === 'Attacks' && data.attacks?.length > 0 && badge(data.attacks.length)}
+            {t === 'Recharge' && data.rechargeAbilities?.length > 0 && badge(data.rechargeAbilities.length)}
             {t === 'Spells' && data.spells?.length > 0 && badge(data.spells.length)}
             {t === 'Strategy' && hasStrategy(data.strategy) && <span className="tab-dot" />}
           </button>
@@ -238,6 +241,14 @@ export default function MonsterForm({ initial, onSave, onClose, initialTab = 'St
           onChangeMultiattack={val => set('multiattack', val)}
           ownerName={data.name}
           spells={data.spells ?? []}
+        />
+      )}
+
+      {/* Recharge tab */}
+      {tab === 'Recharge' && (
+        <RechargeEditor
+          abilities={data.rechargeAbilities ?? []}
+          onChange={val => set('rechargeAbilities', val)}
         />
       )}
 

@@ -295,6 +295,7 @@ export const EMPTY_MONSTER = {
   conditionImmunities: [],  // condition ids, e.g. ['charmed', 'poisoned']
   spells: [],
   spellcasting: null,
+  rechargeAbilities: [],    // see EMPTY_RECHARGE_ABILITY, e.g. a breath weapon
   notes: '',
   strategy: null,           // see EMPTY_STRATEGY; null = no strategy written yet
   isAlly: false,
@@ -656,6 +657,92 @@ export function multiattackText(multiattack, attacks = [], ownerName = '', spell
     : `${who} makes ${count} attacks, using ${orList(attackNames)} in any combination.`
   if (spellNames.length === 0) return text
   return `${text} It can replace any of these attacks with a casting of ${orList(spellNames)}.`
+}
+
+// ─── Recharge abilities ──────────────────────────────────────────────────────
+// Abilities such as a dragon's breath weapon. Once used, the ability is spent
+// until the monster rolls a d6 at the start of one of its turns and gets the
+// recharge number or higher ("Recharge 5–6" = rechargeOn 5).
+
+export const RECHARGE_OPTIONS = [
+  { value: 6, label: 'Recharge 6' },
+  { value: 5, label: 'Recharge 5–6' },
+  { value: 4, label: 'Recharge 4–6' },
+]
+
+export const EMPTY_RECHARGE_ABILITY = {
+  id: '',
+  name: '',
+  rechargeOn: 5,           // d6 roll needed to recharge (5 = "Recharge 5–6")
+  actionType: 'action',    // 'action' | 'bonus' | 'reaction'
+  defenseType: 'save',     // 'none' | 'save' | 'attack'
+  saveAbility: 'dex',
+  saveDC: 13,
+  hitBonus: 0,             // used when defenseType is 'attack'
+  onSave: 'half damage',
+  area: '',                // e.g. "60-foot cone" or "30-foot line"
+  damage: '',              // dice, e.g. "16d6"; blank = no damage
+  damageType: 'fire',
+  damageAverage: null,     // null = calculate from the dice
+  description: '',
+}
+
+// Fill in any fields missing from older saves. Same object if nothing is missing.
+export function normalizeRechargeAbility(ability) {
+  if (!ability) return { ...EMPTY_RECHARGE_ABILITY }
+  const missing = Object.keys(EMPTY_RECHARGE_ABILITY).some(k => ability[k] === undefined)
+  return missing ? { ...EMPTY_RECHARGE_ABILITY, ...ability } : ability
+}
+
+export function rechargeOnValue(ability) {
+  const n = parseInt(ability?.rechargeOn)
+  if (isNaN(n)) return 5
+  return Math.max(2, Math.min(6, n))
+}
+
+// "Recharge 5–6" | "Recharge 6"
+export function rechargeLabel(ability) {
+  const n = rechargeOnValue(ability)
+  return n >= 6 ? 'Recharge 6' : `Recharge ${n}–6`
+}
+
+// "5–6" | "6" — for small chips.
+export function rechargeShortLabel(ability) {
+  const n = rechargeOnValue(ability)
+  return n >= 6 ? '6' : `${n}–6`
+}
+
+// True when a d6 roll recharges the ability.
+export function rechargeSucceeds(ability, roll) {
+  return Number(roll) >= rechargeOnValue(ability)
+}
+
+export function rollD6() {
+  return Math.floor(Math.random() * 6) + 1
+}
+
+// "DEX save DC 15 · half damage on save" | "+7 to hit" | ''
+export function rechargeDefenseLine(ability) {
+  const a = normalizeRechargeAbility(ability)
+  if (a.defenseType === 'save') {
+    const ab = ABILITY_LABELS[a.saveAbility] ?? a.saveAbility
+    return `${ab} save DC ${a.saveDC ?? '?'}${a.onSave?.trim() ? ` · ${a.onSave.trim()} on save` : ''}`
+  }
+  if (a.defenseType === 'attack') return `${modStr(Number(a.hitBonus) || 0)} to hit`
+  return ''
+}
+
+// Damage of a recharge ability in the same shape as attackDamageParts.
+export function rechargeDamageParts(ability) {
+  const a = normalizeRechargeAbility(ability)
+  if (!String(a.damage ?? '').trim()) return []
+  const dice = cleanDice(a.damage)
+  return [{ dice, type: a.damageType ?? '', average: partAverage(dice, a.damageAverage) }]
+}
+
+// "56 (16d6) Fire"
+export function rechargeDamageText(ability) {
+  return rechargeDamageParts(ability).map(formatDamagePart).join(' plus ')
 }
 
 // ─── Skills ───────────────────────────────────────────────────────────────────
