@@ -37,6 +37,10 @@
   --orange-bg:    #fdeee4;
   --orange-text:  #a03d06;
 
+  --yellow:       #e0ac00;
+  --yellow-bg:    #fff6cc;
+  --yellow-text:  #6e5200;
+
   --radius:       10px;
   --radius-sm:    7px;
   --radius-xs:    5px;
@@ -81,6 +85,10 @@
     --orange:       #f07030;
     --orange-bg:    #3a1800;
     --orange-text:  #f5a06a;
+
+    --yellow:       #f5c518;
+    --yellow-bg:    #3a3000;
+    --yellow-text:  #fbe07a;
   }
 }
 
@@ -407,6 +415,7 @@ select {
 .tag-purple { background: var(--purple-bg);  color: var(--purple-text); }
 .tag-gray   { background: var(--surface2);   color: var(--text2); }
 .tag-orange { background: var(--orange-bg);  color: var(--orange-text); }
+.tag-yellow { background: var(--yellow-bg);  color: var(--yellow-text); }
 
 /* ── Section headings ─────────────────────────────────────────────────────── */
 .section-heading {
@@ -1379,3 +1388,71 @@ select {
 }
 .strategy-stacked .strategy-row { grid-template-columns: 1fr; gap: 0; padding: 2px 4px; }
 .strategy-stacked .strategy-row-label { font-size: 0.92em; }
+
+/* ── Recharge abilities ───────────────────────────────────────────────────── */
+/* Start-of-turn reminder shown inside the active monster's row. */
+.recharge-reminder {
+  margin: 0 12px 10px 12px;
+  border: 2px solid var(--yellow);
+  background: var(--yellow-bg);
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+  color: var(--yellow-text);
+}
+.recharge-reminder.resolved {
+  border-width: 1px;
+  border-style: dashed;
+  padding: 7px 12px;
+}
+.recharge-reminder-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+.recharge-reminder-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+  font-size: 13px;
+}
+.recharge-reminder .btn-recharge-roll {
+  background: var(--yellow);
+  color: #1a1a18;
+  border: none;
+  border-radius: var(--radius-xs);
+  padding: 4px 10px;
+  font-family: 'DM Sans', sans-serif;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.recharge-reminder .btn-recharge-roll:hover { filter: brightness(1.08); }
+.recharge-reminder .btn-recharge-manual {
+  background: transparent;
+  color: var(--yellow-text);
+  border: 1px solid var(--yellow);
+  border-radius: var(--radius-xs);
+  padding: 3px 8px;
+  font-family: 'DM Sans', sans-serif;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+/* Ready / spent chips next to a monster's name. */
+.recharge-chip {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  padding: 1px 7px;
+  border-radius: 99px;
+  white-space: nowrap;
+  line-height: 1.7;
+}
+.recharge-chip.ready { background: var(--green-bg); color: var(--green-text); }
+.recharge-chip.spent { background: var(--surface2); color: var(--text3); }

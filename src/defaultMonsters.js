@@ -344,9 +344,12 @@ export const DEFAULT_MONSTERS = [
     attacks: [
       { id: 'mud-fists', name: 'Fists', hitBonus: 1, damage: '1d6-1', damageType: 'bludgeoning', notes: '' },
     ],
+    rechargeAbilities: [
+      { id: 'mud-breath', name: 'Mud Breath', rechargeOn: 6, actionType: 'action', defenseType: 'save', saveAbility: 'dex', saveDC: 11, hitBonus: 0, onSave: '', area: 'One creature within 5 ft.', damage: '', damageType: 'bludgeoning', damageAverage: null, description: 'On a failed save the target is Restrained for 1 minute.' },
+    ],
     spellSlots: {},
     spells: [],
-    notes: 'False Appearance: looks like mud pile when motionless. Mud Breath (Recharge 6): DC 11 Dex save or restrained for 1 minute.',
+    notes: 'False Appearance: looks like mud pile when motionless.',
   },
   {
     id: 'default-needle-blight',
@@ -615,9 +618,12 @@ export const DEFAULT_MONSTERS = [
     attacks: [
       { id: 'vblight-constrict', name: 'Constrict', hitBonus: 4, damage: '2d6+2', damageType: 'bludgeoning', notes: 'Target grappled (DC 12 escape) and restrained while grappled.' },
     ],
+    rechargeAbilities: [
+      { id: 'vblight-tendrils', name: 'Constricting Tendrils', rechargeOn: 5, actionType: 'action', defenseType: 'save', saveAbility: 'str', saveDC: 12, hitBonus: 0, onSave: '', area: '15-foot radius', damage: '', damageType: 'bludgeoning', damageAverage: null, description: 'On a failed save the target is Restrained and takes 2d6 + 2 bludgeoning damage each turn until it escapes.' },
+    ],
     spellSlots: {},
     spells: [],
-    notes: 'False Appearance: motionless looks like dead shrub. Immune to blindness, deafness. Constricting Tendrils (Recharge 5–6): vines in 15-ft radius — DC 12 Str save or restrained and 2d6+2 per turn until escape.',
+    notes: 'False Appearance: motionless looks like dead shrub. Immune to blindness, deafness.',
   },
 
   // ── CR 1 ──────────────────────────────────────────────────────────────────
@@ -749,7 +755,9 @@ export const DEFAULT_MONSTERS = [
     abilities: { str: 14, dex: 16, con: 12, int: 2, wis: 11, cha: 4 },
     attacks: [
       { id: 'gspider-bite', name: 'Bite', hitBonus: 5, damage: '1d8+3', damageType: 'piercing', notes: 'DC 11 Con save or 2d8 poison damage (half on save), and poisoned for 1 hour if failed by 5+' },
-      { id: 'gspider-web', name: 'Web (Recharge 5–6)', hitBonus: 5, damage: '0', damageType: 'bludgeoning', notes: 'Range 30/60 ft. Target DC 12 Dex save or restrained. DC 12 Str check to break free.' },
+    ],
+    rechargeAbilities: [
+      { id: 'gspider-web', name: 'Web', rechargeOn: 5, actionType: 'action', defenseType: 'save', saveAbility: 'dex', saveDC: 12, hitBonus: 0, onSave: '', area: 'Range 30/60 ft.', damage: '', damageType: 'bludgeoning', damageAverage: null, description: 'On a failed save the target is Restrained. DC 12 Str check to break free.' },
     ],
     spellSlots: {},
     spells: [],
@@ -866,7 +874,9 @@ export const DEFAULT_MONSTERS = [
     abilities: { str: 17, dex: 11, con: 13, int: 1, wis: 13, cha: 6 },
     attacks: [
       { id: 'ankheg-bite', name: 'Bite', hitBonus: 5, damage: '2d6+3', damageType: 'slashing', notes: 'Plus 1d6 acid. Target grappled (DC 13 escape). While grappled: restrained, ankheg can bite only grappled target.' },
-      { id: 'ankheg-spit', name: 'Acid Spray (Recharge 6)', hitBonus: 0, damage: '3d6', damageType: 'acid', notes: '30 ft line. DC 13 Dex save, half on success. Only if no grappled creature.' },
+    ],
+    rechargeAbilities: [
+      { id: 'ankheg-spit', name: 'Acid Spray', rechargeOn: 6, actionType: 'action', defenseType: 'save', saveAbility: 'dex', saveDC: 13, hitBonus: 0, onSave: 'half damage', area: '30-foot line', damage: '3d6', damageType: 'acid', damageAverage: null, description: 'Only usable while the ankheg has no creature grappled.' },
     ],
     spellSlots: {},
     spells: [],
@@ -942,7 +952,9 @@ export const DEFAULT_MONSTERS = [
     attacks: [
       { id: 'etter-bite', name: 'Bite', hitBonus: 4, damage: '1d8+2', damageType: 'piercing', notes: 'Plus 1d8 poison. DC 11 Con save or poisoned for 1 min.' },
       { id: 'etter-claws', name: 'Claws', hitBonus: 4, damage: '2d4+2', damageType: 'slashing', notes: '' },
-      { id: 'etter-web', name: 'Web (Recharge 5–6)', hitBonus: 4, damage: '0', damageType: 'bludgeoning', notes: 'Range 30/60 ft. DC 11 Str save or restrained. DC 11 Str check to break free.' },
+    ],
+    rechargeAbilities: [
+      { id: 'etter-web', name: 'Web', rechargeOn: 5, actionType: 'action', defenseType: 'save', saveAbility: 'str', saveDC: 11, hitBonus: 0, onSave: '', area: 'Range 30/60 ft.', damage: '', damageType: 'bludgeoning', damageAverage: null, description: 'On a failed save the target is Restrained. DC 11 Str check to break free.' },
     ],
     spellSlots: {},
     spells: [],

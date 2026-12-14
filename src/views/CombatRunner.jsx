@@ -3,6 +3,7 @@ import Modal from '../components/Modal';
 import MonsterForm from '../components/MonsterForm';
 import SpellcastingBlock from '../components/SpellcastingBlock';
 import AttacksBlock from '../components/AttacksBlock';
+import RechargeBlock from '../components/RechargeBlock';
 import MonsterTraitsBlock from '../components/MonsterTraitsBlock';
 import AbilityGrid from '../components/AbilityGrid';
 import FormattedText from '../components/FormattedText';
@@ -15,6 +16,8 @@ import {
   applyDamageDefenses, damageResponse, DAMAGE_RESPONSE_LABELS, damageTypeFromText,
   damageTypeLabel, hasDefenses, hasOtherSpeeds, speedText,
   hasStrategy, strategyTriggers,
+  normalizeRechargeAbility, rechargeLabel, rechargeShortLabel, rechargeDefenseLine,
+  rechargeDamageParts, rechargeDamageText, rechargeSucceeds, rollD6,
 } from '../utils/helpers';
 
 // ─── Constants ────────────────────────────────────────────────────────────────
@@ -125,6 +128,44 @@ function fmtMod(mod) {
   return mod >= 0 ? `+${mod}` : String(mod);
 }
 
+// ── Recharge abilities ───────────────────────────────────────────────────────
+// Per-combatant state:
+//   rechargeSpent   { [abilityId]: true } — used and waiting to recharge
+//   rechargePending [abilityId]          — spent at the start of this turn, still to roll
+//   rechargeRolls   { [abilityId]: { roll, success } } — this turn's results
+
+function rechargeAbilitiesOf(c) {
+  if (!c || c.type !== 'monster') return [];
+  return (c.template?.rechargeAbilities ?? []).map(normalizeRechargeAbility);
+}
+
+// Start of a monster's turn: everything still spent needs a roll.
+function startTurnRecharge(c) {
+  const pending = rechargeAbilitiesOf(c).filter(a => c.rechargeSpent?.[a.id]).map(a => a.id);
+  if (pending.length === 0 && !c.rechargePending?.length && !Object.keys(c.rechargeRolls ?? {}).length) return c;
+  return { ...c, rechargePending: pending, rechargeRolls: {} };
+}
+
+// Turn over: drop any leftover reminder and results.
+function endTurnRecharge(c) {
+  if (!c.rechargePending?.length && !Object.keys(c.rechargeRolls ?? {}).length) return c;
+  return { ...c, rechargePending: [], rechargeRolls: {} };
+}
+
+// Keep recharge state only for abilities the (possibly edited) template still has.
+function clampRechargeState(c, abilities) {
+  const ids = new Set((abilities ?? []).map(a => a.id));
+  const spent = {};
+  for (const id of Object.keys(c.rechargeSpent ?? {})) if (ids.has(id)) spent[id] = true;
+  const rolls = {};
+  for (const [id, r] of Object.entries(c.rechargeRolls ?? {})) if (ids.has(id)) rolls[id] = r;
+  return {
+    rechargeSpent: spent,
+    rechargePending: (c.rechargePending ?? []).filter(id => ids.has(id) && spent[id]),
+    rechargeRolls: rolls,
+  };
+}
+
 function buildCombatants(entries) {
   const result = [];
   for (const entry of entries) {
@@ -177,6 +218,9 @@ function buildCombatants(entries) {
           usedSlots: {},
           spellcasting: m.spellcasting ?? null,
           usedSpells: {},          // { [spellId]: uses spent } for X/Day spells
+          rechargeSpent: {},       // { [abilityId]: true } for used recharge abilities
+          rechargePending: [],
+          rechargeRolls: {},
           attacks: m.attacks ?? [],
           spells: m.spells ?? [],
           notes: m.notes ?? '',
@@ -230,7 +274,8 @@ function renameFromBase(currentName, oldBase, newBase) {
 
 // Field-merge a library template onto a live combatant.
 // Template-level stats are overwritten; transient combat state is preserved:
-// damage, tempHp, conditions, initiative, expanded, and (clamped) spell uses.
+// damage, tempHp, conditions, initiative, expanded, and (clamped) spell and
+// recharge ability uses.
 function applyTemplateToCombatant(c, rawTmpl) {
   const tmpl = normalizeMonster(rawTmpl);
   const spells = tmpl.spells ?? [];
@@ -249,6 +294,7 @@ function applyTemplateToCombatant(c, rawTmpl) {
     usedSlots: {},
     spellcasting: tmpl.spellcasting ?? null,
     usedSpells: clampUsedSpells(c.usedSpells, spells),
+    ...clampRechargeState(c, tmpl.rechargeAbilities),
     attacks: tmpl.attacks ?? [],
     spells,
     notes: tmpl.notes ?? '',
@@ -423,7 +469,7 @@ function AttackRowExpand({ atk, isLast }) {
 
 // ─── Expanded detail panel ────────────────────────────────────────────────────
 
-function CombatantExpand({ c, onUpdate, onToggleSlot, onToggleCondition, onSetSpellUses }) {
+function CombatantExpand({ c, onUpdate, onToggleSlot, onToggleCondition, onSetSpellUses, onSetRechargeReady }) {
   const currentHp = c.maxHp - c.damage;
   return (
     <div className="combatant-expand">
@@ -536,6 +582,17 @@ function CombatantExpand({ c, onUpdate, onToggleSlot, onToggleCondition, onSetSp
             </div>
           )}
 
+          {rechargeAbilitiesOf(c).length > 0 && (
+            <div className="expand-section" style={{ marginTop: 14 }}>
+              <div className="expand-section-title">Recharge Abilities</div>
+              <RechargeBlock
+                abilities={rechargeAbilitiesOf(c)}
+                spent={c.rechargeSpent ?? {}}
+                onSetReady={(abilityId, ready) => onSetRechargeReady(c.id, abilityId, ready)}
+              />
+            </div>
+          )}
+
           {c.spellSlots && Object.values(c.spellSlots).some(v => v > 0) && (
             <div className="expand-section" style={{ marginTop: 14 }}>
               <div className="expand-section-title">Spell Slots</div>
@@ -586,6 +643,75 @@ function CombatantExpand({ c, onUpdate, onToggleSlot, onToggleCondition, onSetSp
           )}
         </div>
       </div>
+    </div>
+  );
+}
+
+// ─── Recharge reminder (top of a monster's turn) ─────────────────────────────
+// Yellow banner inside the active monster's row listing every recharge ability
+// that was spent when its turn began. Roll a d6 here, or record a roll made at
+// the table. Once everything is rolled it shrinks to a short results line and
+// disappears when the turn ends.
+
+function RechargeReminder({ c, onResolve, onRollAll }) {
+  const abilities = rechargeAbilitiesOf(c);
+  const pendingIds = c.rechargePending ?? [];
+  const pending = abilities.filter(a => pendingIds.includes(a.id));
+  const rolled = abilities.filter(a => c.rechargeRolls?.[a.id]);
+  if (pending.length === 0 && rolled.length === 0) return null;
+  const resolved = pending.length === 0;
+
+  return (
+    <div className={`recharge-reminder${resolved ? ' resolved' : ''}`} role="status">
+      <div className="recharge-reminder-title">
+        <span aria-hidden="true">🎲</span>
+        <span style={{ flex: 1 }}>
+          {resolved ? 'Recharge rolls' : 'Start of turn — roll to recharge'}
+        </span>
+        {pending.length > 1 && (
+          <button type="button" className="btn-recharge-roll" onClick={onRollAll}>
+            🎲 Roll all ({pending.length})
+          </button>
+        )}
+      </div>
+
+      {pending.map(a => (
+        <div key={a.id} className="recharge-reminder-row">
+          <strong>{a.name || 'Unnamed Ability'}</strong>
+          <span style={{ fontSize: 11, opacity: 0.85 }}>({rechargeLabel(a)})</span>
+          <span style={{ flex: 1 }} />
+          <button type="button" className="btn-recharge-roll"
+            onClick={() => onResolve(a.id, rollD6())}
+            title={`Roll a d6 — ${rechargeShortLabel(a)} recharges it`}>
+            🎲 Roll d6
+          </button>
+          <button type="button" className="btn-recharge-manual"
+            onClick={() => onResolve(a.id, 'yes')}
+            title="Rolled at the table and it recharged">
+            Recharged
+          </button>
+          <button type="button" className="btn-recharge-manual"
+            onClick={() => onResolve(a.id, 'no')}
+            title="Rolled at the table and it is still spent">
+            Still spent
+          </button>
+        </div>
+      ))}
+
+      {rolled.map(a => {
+        const r = c.rechargeRolls[a.id];
+        return (
+          <div key={a.id} className="recharge-reminder-row" style={{ marginTop: resolved ? 4 : 8 }}>
+            <span style={{ fontWeight: 600 }}>{a.name || 'Unnamed Ability'}</span>
+            <span style={{ fontSize: 11, fontFamily: 'DM Mono, monospace', opacity: 0.85 }}>
+              {r.roll != null ? `rolled ${r.roll} (needs ${rechargeShortLabel(a)})` : 'table roll'}
+            </span>
+            <span className={`recharge-chip ${r.success ? 'ready' : 'spent'}`}>
+              {r.success ? 'Recharged ✓' : 'Still spent'}
+            </span>
+          </div>
+        );
+      })}
     </div>
   );
 }
@@ -899,7 +1025,48 @@ function SpellPickButton({ sp, spellcasting, left, multi, onPick }) {
   );
 }
 
-function ActionModal({ attacker, combatants, onApply, onSpendSpell, onLog, onClose }) {
+// One recharge ability in the action picker. Spent abilities can't be picked.
+function RechargePickButton({ ab, spent, onPick }) {
+  const line = [ab.area, rechargeDefenseLine(ab), rechargeDamageText(ab)].filter(Boolean).join(' · ');
+  const actionType = SPELL_ACTION_TYPES.find(t => t.id === ab.actionType);
+  return (
+    <button disabled={spent}
+      onClick={() => !spent && onPick()}
+      title={spent ? 'Spent — roll to recharge at the start of this monster\'s turn, or mark it ready in the expanded panel' : ''}
+      style={{
+        display: 'flex', alignItems: 'center', gap: 10,
+        padding: '10px 14px', borderRadius: 'var(--radius-sm)',
+        border: '1px solid var(--border)', background: 'var(--surface)',
+        borderLeft: '3px solid var(--yellow)',
+        cursor: spent ? 'not-allowed' : 'pointer', textAlign: 'left', width: '100%',
+        transition: 'background 0.1s', opacity: spent ? 0.5 : 1,
+      }}
+      onMouseEnter={e => { if (!spent) e.currentTarget.style.background = 'var(--surface2)'; }}
+      onMouseLeave={e => e.currentTarget.style.background = 'var(--surface)'}
+    >
+      <div style={{ flex: 1, minWidth: 0 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+          <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--text)' }}>{ab.name || 'Unnamed Ability'}</span>
+          <span className="tag tag-yellow" style={{ fontSize: 9 }}>{rechargeLabel(ab)}</span>
+          {ab.actionType !== 'action' && (
+            <span className="tag tag-blue" style={{ fontSize: 9 }}>{actionType?.label}</span>
+          )}
+        </div>
+        <div style={{ fontSize: 11, color: 'var(--text3)', fontFamily: 'DM Mono, monospace', marginTop: 1 }}>
+          {line || '—'}
+        </div>
+      </div>
+      <span className={`recharge-chip ${spent ? 'spent' : 'ready'}`} style={{ flexShrink: 0 }}>
+        {spent ? 'Spent' : 'Ready'}
+      </span>
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" style={{ color: 'var(--text3)', flexShrink: 0 }}>
+        <polyline points="9 18 15 12 9 6" />
+      </svg>
+    </button>
+  );
+}
+
+function ActionModal({ attacker, combatants, onApply, onSpendSpell, onSpendRecharge, onLog, onClose }) {
   const [step, setStep]           = useState('action');
   const [selectedAction, setSelectedAction] = useState(null);
   const [selectedTarget, setSelectedTarget] = useState(null);
@@ -913,6 +1080,12 @@ function ActionModal({ attacker, combatants, onApply, onSpendSpell, onLog, onClo
   const [conditionTurns, setConditionTurns] = useState('');
   // Multiattack: how many of this turn's Multiattack attacks have been resolved
   const [maMade, setMaMade] = useState(0);
+  // Recharge abilities can hit several targets with one roll (a breath weapon's
+  // cone): the raw roll is kept and re-applied to each target's defenses.
+  const [lastRolled, setLastRolled]       = useState(null); // [{ type, amount, breakdown }] before saves/defenses
+  const [savedHalf, setSavedHalf]         = useState(false);
+  const [rechargeUsed, setRechargeUsed]   = useState(false);
+  const [hitTargetIds, setHitTargetIds]   = useState([]);
 
   const attacks = (attacker.attacks ?? []).map(normalizeAttack);
   const isMonster = attacker.type === 'monster';
@@ -925,12 +1098,18 @@ function ActionModal({ attacker, combatants, onApply, onSpendSpell, onLog, onClo
   const maSpellIds = new Set(maSpellOptions.map(sp => sp.id));
   // True while resolving an attack or spell picked from the Multiattack options.
   const inMultiattack = !!multiattack && !!selectedAction?.fromMultiattack;
+  // Recharge abilities (breath weapons and the like).
+  const rechargeAbilities = isMonster ? rechargeAbilitiesOf(attacker) : [];
+  const isRecharge = selectedAction?.actionType === 'recharge';
+  const rechargeHasSave = isRecharge && selectedAction?.defenseType === 'save';
 
   // Damage components of the chosen action. Attacks can carry several damage
   // types; spells and custom actions have a single expression, typed when the
   // spell's effect text names a damage type ("3d6 fire damage").
   const damageParts = selectedAction?.actionType === 'attack'
     ? attackDamageParts(selectedAction)
+    : isRecharge
+    ? rechargeDamageParts(selectedAction)
     : (selectedAction?.damage
         ? [{ dice: selectedAction.damage, type: selectedAction.damageType ?? '', average: diceAverage(selectedAction.damage) }]
         : []);
@@ -944,7 +1123,7 @@ function ActionModal({ attacker, combatants, onApply, onSpendSpell, onLog, onClo
   const spells  = isMonster
     ? (attacker.spells ?? []).filter(sp => !maSpellIds.has(sp.id))
     : (attacker.spells ?? []).filter(s => s.effect || s.damage);
-  const hasActions = attacks.length > 0 || spells.length > 0 || maSpellOptions.length > 0;
+  const hasActions = attacks.length > 0 || spells.length > 0 || maSpellOptions.length > 0 || rechargeAbilities.length > 0;
   const isMonsterSpell = selectedAction?.actionType === 'spell' && !!selectedAction?.monsterSpell;
 
   function usesLeft(sp) {
@@ -965,25 +1144,67 @@ function ActionModal({ attacker, combatants, onApply, onSpendSpell, onLog, onClo
     setStep('target');
   }
 
+  function pickRecharge(ab) {
+    setSelectedAction({ ...ab, actionType: 'recharge' });
+    setLastRolled(null);
+    setRechargeUsed(false);
+    setHitTargetIds([]);
+    setStep('target');
+  }
+
   // Cast a spell that has no target (Misty Step, Shield…): spend the use, then
   // either close or, inside Multiattack, move on to the next attack.
   function castWithoutTarget() {
     if (isMonsterSpell) onSpendSpell(attacker.id, selectedAction.id, null);
+    if (isRecharge) {
+      if (!rechargeUsed) onSpendRecharge(attacker.id, selectedAction.id, null);
+      onClose();
+      return;
+    }
     finishAction();
   }
 
-  const targets  = combatants.filter(c => c.id !== attacker.id && (c.maxHp - c.damage) > 0);
+  // Mark the recharge ability spent the first time it is resolved against anyone.
+  function spendRechargeOnce(targetName) {
+    if (!isRecharge || rechargeUsed) return;
+    onSpendRecharge(attacker.id, selectedAction.id, targetName);
+    setRechargeUsed(true);
+  }
+
+  // After resolving one target of a recharge ability, go back to the target list
+  // so more creatures in the area can be resolved with the same roll.
+  function nextRechargeTarget() {
+    setHitTargetIds(ids => [...ids, selectedTarget.id]);
+    setSelectedTarget(null);
+    resetResolve();
+    setStep('target');
+  }
+
+  const targets  = combatants.filter(c =>
+    c.id !== attacker.id && (c.maxHp - c.damage) > 0 && !(isRecharge && hitTargetIds.includes(c.id)));
   const players  = targets.filter(c => sideOf(c) === 'player');
   const allies   = targets.filter(c => sideOf(c) === 'ally');
   const enemies  = targets.filter(c => sideOf(c) === 'enemy');
 
   // Total the rolled (or average) amount of each damage part, then apply the
   // target's resistances and immunities type by type.
-  function setDamageFrom(rolled) {
-    const { total, lines } = applyDamageDefenses(rolled, targetDefenses);
+  // `half` halves each part first (a successful save for half damage), before
+  // resistances and vulnerabilities are applied.
+  function setDamageFrom(rolled, target = selectedTarget, half = savedHalf) {
+    const adjusted = half
+      ? rolled.map(r => ({ ...r, amount: Math.floor((r.amount ?? 0) / 2), breakdown: `½(${r.breakdown})` }))
+      : rolled;
+    const { total, lines } = applyDamageDefenses(adjusted, target?.template ?? null);
+    setLastRolled(rolled);
     setDamageVal(String(total));
-    setRolledBreakdown(rolled.map(r => `${r.breakdown}${r.type ? ` ${r.type}` : ''}`).join(' + '));
+    setRolledBreakdown(adjusted.map(r => `${r.breakdown}${r.type ? ` ${r.type}` : ''}`).join(' + '));
     setDefenseLines(lines.filter(l => l.response !== 'normal'));
+  }
+
+  function toggleSavedHalf() {
+    const next = !savedHalf;
+    setSavedHalf(next);
+    if (lastRolled) setDamageFrom(lastRolled, selectedTarget, next);
   }
 
   function handleRoll() {
@@ -1001,6 +1222,7 @@ function ActionModal({ attacker, combatants, onApply, onSpendSpell, onLog, onClo
     setDamageVal(''); setHealVal(''); setTempHpVal('');
     setRolledBreakdown(''); setDefenseLines([]);
     setConditionId(''); setConditionTurns('');
+    setSavedHalf(false);
   }
 
   // After a Multiattack attack, go back to the picker for the next one until
@@ -1010,6 +1232,7 @@ function ActionModal({ attacker, combatants, onApply, onSpendSpell, onLog, onClo
       setMaMade(n => n + 1);
       setSelectedAction(null);
       setSelectedTarget(null);
+      setLastRolled(null);
       resetResolve();
       setStep('action');
     } else {
@@ -1024,19 +1247,29 @@ function ActionModal({ attacker, combatants, onApply, onSpendSpell, onLog, onClo
     const turns  = conditionId ? (conditionTurns !== '' ? parseInt(conditionTurns) : null) : undefined;
     if (!selectedTarget) return;
     if (isMonsterSpell) onSpendSpell(attacker.id, selectedAction.id, selectedTarget.name);
+    spendRechargeOnce(selectedTarget.name);
     onApply(selectedTarget.id, dmg, heal, tmpHp, selectedAction, attacker, conditionId || null, turns ?? null);
+    if (isRecharge) {
+      if (!dmg && !heal && !tmpHp && !conditionId) {
+        onLog?.(`${attacker.name} → ${selectedTarget.name} [${selectedAction.name}]: no effect`);
+      }
+      nextRechargeTarget();
+      return;
+    }
     finishAction();
   }
 
   function handleMiss() {
     if (!selectedTarget) return;
+    spendRechargeOnce(selectedTarget.name);
     onLog?.(`${attacker.name} → ${selectedTarget.name} [${selectedAction?.name ?? 'attack'}]: miss`);
+    if (isRecharge) { nextRechargeTarget(); return; }
     finishAction();
   }
 
   const stepTitle = {
     action: `${attacker.name} — Choose Action`,
-    target: `${selectedAction?.name ?? 'Action'} — Choose Target`,
+    target: `${selectedAction?.name ?? 'Action'} — ${isRecharge && rechargeUsed ? 'Next Target' : 'Choose Target'}`,
     damage: `${selectedAction?.name ?? 'Action'} → ${selectedTarget?.name ?? '?'} — Resolve`,
   }[step];
 
@@ -1046,7 +1279,13 @@ function ActionModal({ attacker, combatants, onApply, onSpendSpell, onLog, onClo
     const tStatus = hpStatus(tHp, t.maxHp);
     return (
       <button key={t.id}
-        onClick={() => { setSelectedTarget(t); resetResolve(); setStep('damage'); }}
+        onClick={() => {
+          setSelectedTarget(t);
+          resetResolve();
+          // Recharge abilities reuse the first target's roll (one roll for the whole area).
+          if (isRecharge && lastRolled) setDamageFrom(lastRolled, t, false);
+          setStep('damage');
+        }}
         style={{
           display: 'flex', alignItems: 'center', gap: 10,
           padding: '10px 14px', borderRadius: 'var(--radius-sm)',
@@ -1154,6 +1393,22 @@ function ActionModal({ attacker, combatants, onApply, onSpendSpell, onLog, onClo
                 </>
               )}
 
+              {rechargeAbilities.length > 0 && (
+                <>
+                  <div className="section-heading" style={{
+                    marginTop: (attacks.length > 0 || maSpellOptions.length > 0) ? 8 : 0,
+                    color: 'var(--yellow-text)',
+                  }}>
+                    Recharge Abilities
+                  </div>
+                  {rechargeAbilities.map(ab => (
+                    <RechargePickButton key={ab.id} ab={ab}
+                      spent={!!attacker.rechargeSpent?.[ab.id]}
+                      onPick={() => pickRecharge(ab)} />
+                  ))}
+                </>
+              )}
+
               {isMonster && spells.length > 0 && SPELL_ACTION_TYPES.map((type, ti) => {
                 const list = spells
                   .filter(sp => (sp.actionType ?? 'action') === type.id)
@@ -1164,7 +1419,7 @@ function ActionModal({ attacker, combatants, onApply, onSpendSpell, onLog, onClo
                 if (list.length === 0) return null;
                 return (
                   <div key={type.id} style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                    <div className="section-heading" style={{ marginTop: (attacks.length > 0 || maSpellOptions.length > 0 || ti > 0) ? 8 : 0 }}>
+                    <div className="section-heading" style={{ marginTop: (attacks.length > 0 || maSpellOptions.length > 0 || rechargeAbilities.length > 0 || ti > 0) ? 8 : 0 }}>
                       Spells — {type.label}
                     </div>
                     {list.map(sp => (
@@ -1254,7 +1509,40 @@ function ActionModal({ attacker, combatants, onApply, onSpendSpell, onLog, onClo
           {/* ── Step 2: Target picker — separated by type ── */}
           {step === 'target' && (
             <div>
-              <button className="btn btn-ghost btn-sm" style={{ marginBottom: 12 }} onClick={() => setStep('action')}>← Back</button>
+              {!(isRecharge && rechargeUsed) && (
+                <button className="btn btn-ghost btn-sm" style={{ marginBottom: 12 }} onClick={() => setStep('action')}>← Back</button>
+              )}
+              {isRecharge && rechargeUsed && (
+                <div style={{
+                  display: 'flex', alignItems: 'center', gap: 10, marginBottom: 12,
+                  padding: '10px 14px', borderRadius: 'var(--radius-sm)',
+                  border: '1px solid var(--yellow)', background: 'var(--yellow-bg)', color: 'var(--yellow-text)',
+                }}>
+                  <div style={{ flex: 1, fontSize: 12, lineHeight: 1.5 }}>
+                    <strong>{selectedAction.name}</strong> used on {hitTargetIds.length} target{hitTargetIds.length === 1 ? '' : 's'}.
+                    {' '}Pick anyone else caught in it{lastRolled ? ' — the same roll is applied' : ''}, or finish.
+                  </div>
+                  <button className="btn btn-accent btn-sm" onClick={onClose}>Done</button>
+                </div>
+              )}
+              {isRecharge && !rechargeUsed && (
+                <button
+                  onClick={castWithoutTarget}
+                  style={{
+                    display: 'flex', alignItems: 'center', gap: 10, marginBottom: 12,
+                    padding: '10px 14px', borderRadius: 'var(--radius-sm)',
+                    border: '1px dashed var(--yellow)', background: 'var(--yellow-bg)',
+                    cursor: 'pointer', textAlign: 'left', width: '100%',
+                  }}
+                >
+                  <div style={{ flex: 1 }}>
+                    <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--yellow-text)' }}>Use without a target</div>
+                    <div style={{ fontSize: 11, color: 'var(--text3)', marginTop: 1 }}>
+                      Nobody is caught in it — it is still spent until it recharges
+                    </div>
+                  </div>
+                </button>
+              )}
               {isMonsterSpell && (
                 <button
                   onClick={castWithoutTarget}
@@ -1274,7 +1562,9 @@ function ActionModal({ attacker, combatants, onApply, onSpendSpell, onLog, onClo
                 </button>
               )}
               {targets.length === 0 ? (
-                <div className="empty-state" style={{ padding: 24 }}>No valid targets — all other combatants are down.</div>
+                <div className="empty-state" style={{ padding: 24 }}>
+                  {isRecharge && rechargeUsed ? 'No other targets left.' : 'No valid targets — all other combatants are down.'}
+                </div>
               ) : (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                   {players.length > 0 && (
@@ -1324,6 +1614,21 @@ function ActionModal({ attacker, combatants, onApply, onSpendSpell, onLog, onClo
                 </div>
               </div>
 
+              {isRecharge && (rechargeDefenseLine(selectedAction) || selectedAction.description) && (
+                <div style={{
+                  fontSize: 12, color: 'var(--yellow-text)', background: 'var(--yellow-bg)',
+                  border: '1px solid var(--yellow)', borderRadius: 'var(--radius-sm)',
+                  padding: '8px 12px', marginTop: -6, marginBottom: 16, lineHeight: 1.5,
+                }}>
+                  {rechargeDefenseLine(selectedAction) && (
+                    <div style={{ fontFamily: 'DM Mono, monospace', fontWeight: 600 }}>{rechargeDefenseLine(selectedAction)}</div>
+                  )}
+                  {selectedAction.description && (
+                    <div style={{ color: 'var(--text2)', marginTop: 2 }}>{selectedAction.description}</div>
+                  )}
+                </div>
+              )}
+
               {/* Damage row */}
               <div style={{ marginBottom: 14 }}>
                 <div style={{ fontSize: 11, fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.06em', color: 'var(--text3)', marginBottom: 6 }}>
@@ -1361,6 +1666,18 @@ function ActionModal({ attacker, combatants, onApply, onSpendSpell, onLog, onClo
                   <div style={{ fontSize: 11, color: 'var(--text3)', fontFamily: 'DM Mono, monospace', marginTop: 4 }}>
                     = {rolledBreakdown}
                   </div>
+                )}
+                {rechargeHasSave && damageParts.length > 0 && (
+                  <label style={{
+                    display: 'inline-flex', alignItems: 'center', gap: 6, marginTop: 8,
+                    fontSize: 12, color: lastRolled ? 'var(--text2)' : 'var(--text3)',
+                    cursor: lastRolled ? 'pointer' : 'not-allowed', userSelect: 'none',
+                  }}
+                  title={lastRolled ? 'Halve the roll for a successful save' : 'Roll or use the average first'}>
+                    <input type="checkbox" checked={savedHalf} disabled={!lastRolled}
+                      onChange={toggleSavedHalf} style={{ width: 'auto', accentColor: 'var(--yellow)' }} />
+                    Made the save{selectedAction.onSave ? ` (${selectedAction.onSave})` : ' (half damage)'}
+                  </label>
                 )}
                 {defenseLines.length > 0 ? (
                   <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 6 }}>
@@ -1438,7 +1755,7 @@ function ActionModal({ attacker, combatants, onApply, onSpendSpell, onLog, onClo
               </div>
 
               <div style={{ display: 'flex', gap: 8 }}>
-                {selectedAction?.actionType === 'attack' && (
+                {(selectedAction?.actionType === 'attack' || (isRecharge && selectedAction?.defenseType === 'attack')) && (
                   <button className="btn btn-ghost" onClick={handleMiss} style={{ flexShrink: 0 }}>
                     Miss
                   </button>
@@ -1446,9 +1763,9 @@ function ActionModal({ attacker, combatants, onApply, onSpendSpell, onLog, onClo
                 <button
                   className="btn btn-accent btn-full"
                   onClick={handleApply}
-                  disabled={!isMonsterSpell && !damageVal && !healVal && !tempHpVal && !conditionId}
+                  disabled={!isMonsterSpell && !isRecharge && !damageVal && !healVal && !tempHpVal && !conditionId}
                 >
-                  {isMonsterSpell ? 'Cast & Apply' : 'Apply'}
+                  {isMonsterSpell ? 'Cast & Apply' : isRecharge ? (rechargeUsed ? 'Apply · then next target' : 'Use & Apply') : 'Apply'}
                   {inMultiattack && maMade + 1 < maCount ? ` · next attack (${maMade + 2}/${maCount})` : ''}
                 </button>
               </div>
@@ -1887,9 +2204,11 @@ export default function CombatRunner({
       if (prev[next]) addLog(`${prev[next].name}'s turn`, newRound);
       // Clear actsNextTurn for the combatant now taking their turn, and reset
       // manual strategy open/closed choices so the new active monster auto-opens.
+      // The new active monster gets a recharge reminder for any spent abilities.
       return prev.map((c, i) => {
-        const cleared = c.strategyOpen === undefined ? c : { ...c, strategyOpen: undefined };
-        return i === next && cleared.actsNextTurn ? { ...cleared, actsNextTurn: false } : cleared;
+        let cleared = c.strategyOpen === undefined ? c : { ...c, strategyOpen: undefined };
+        if (i === next && cleared.actsNextTurn) cleared = { ...cleared, actsNextTurn: false };
+        return i === next ? startTurnRecharge(cleared) : endTurnRecharge(cleared);
       });
     });
   }
@@ -1908,7 +2227,10 @@ export default function CombatRunner({
       safety++;
     } while ((combatants[prev].maxHp - combatants[prev].damage) <= 0 && safety < combatants.length);
     if (newRound < 1) return;
-    setCombatants(list => list.map(c => c.strategyOpen === undefined ? c : { ...c, strategyOpen: undefined }));
+    setCombatants(list => list.map((c, i) => {
+      const cleared = c.strategyOpen === undefined ? c : { ...c, strategyOpen: undefined };
+      return i === prev ? startTurnRecharge(cleared) : endTurnRecharge(cleared);
+    }));
     setTurnIdx(prev);
     setRound(newRound);
     addLog(`↩ Back to ${combatants[prev].name}'s turn`, newRound);
@@ -1995,6 +2317,66 @@ export default function CombatRunner({
       x.id === id ? { ...x, usedSpells: { ...(x.usedSpells ?? {}), [spellId]: next } } : x
     ));
     addLog(`${c.name} casts ${sp.name}${arrow} (${sp.usesPerDay - next}/${sp.usesPerDay} left)`, round);
+  }
+
+  // ── Recharge abilities ─────────────────────────────────────────────────────
+
+  // Using a recharge ability from the action picker marks it spent.
+  function spendRecharge(id, abilityId, targetName) {
+    const c  = combatants.find(x => x.id === id);
+    const ab = rechargeAbilitiesOf(c).find(a => a.id === abilityId);
+    if (!c || !ab) return;
+    setCombatants(prev => prev.map(x =>
+      x.id === id ? { ...x, rechargeSpent: { ...(x.rechargeSpent ?? {}), [abilityId]: true } } : x
+    ));
+    addLog(`⚡ ${c.name} uses ${ab.name}${targetName ? ` → ${targetName}` : ''} — spent (${rechargeLabel(ab)})`, round);
+  }
+
+  // Start-of-turn roll. `result` is a d6 roll (number), or 'yes' / 'no' for a
+  // roll made at the table.
+  function resolveRecharge(id, abilityId, result) {
+    const c  = combatants.find(x => x.id === id);
+    const ab = rechargeAbilitiesOf(c).find(a => a.id === abilityId);
+    if (!c || !ab) return;
+    const manual  = typeof result !== 'number';
+    const success = manual ? result === 'yes' : rechargeSucceeds(ab, result);
+    setCombatants(prev => prev.map(x => {
+      if (x.id !== id) return x;
+      const spent = { ...(x.rechargeSpent ?? {}) };
+      if (success) delete spent[abilityId];
+      return {
+        ...x,
+        rechargeSpent: spent,
+        rechargePending: (x.rechargePending ?? []).filter(p => p !== abilityId),
+        rechargeRolls: { ...(x.rechargeRolls ?? {}), [abilityId]: { roll: manual ? null : result, success } },
+      };
+    }));
+    addLog(manual
+      ? `🎲 ${c.name}'s ${ab.name} ${success ? 'recharged' : 'did not recharge'} (table roll)`
+      : `🎲 ${c.name} rolled ${result} for ${ab.name} (${rechargeLabel(ab)}) — ${success ? 'recharged!' : 'still spent'}`, round);
+  }
+
+  function rollAllRecharge(id) {
+    const c = combatants.find(x => x.id === id);
+    for (const abilityId of c?.rechargePending ?? []) resolveRecharge(id, abilityId, rollD6());
+  }
+
+  // Manual Ready / Spent toggle in the expanded panel.
+  function setRechargeReady(id, abilityId, ready) {
+    const c  = combatants.find(x => x.id === id);
+    const ab = rechargeAbilitiesOf(c).find(a => a.id === abilityId);
+    if (!c || !ab) return;
+    setCombatants(prev => prev.map(x => {
+      if (x.id !== id) return x;
+      const spent = { ...(x.rechargeSpent ?? {}) };
+      if (ready) delete spent[abilityId]; else spent[abilityId] = true;
+      return {
+        ...x,
+        rechargeSpent: spent,
+        rechargePending: ready ? (x.rechargePending ?? []).filter(p => p !== abilityId) : (x.rechargePending ?? []),
+      };
+    }));
+    addLog(`${c.name}'s ${ab.name} marked ${ready ? 'ready' : 'spent'}`, round);
   }
 
   function toggleExpanded(id) {
@@ -2159,6 +2541,9 @@ export default function CombatRunner({
       usedSlots: {},
       spellcasting: monsterTemplate.spellcasting ?? null,
       usedSpells: {},
+      rechargeSpent: {},
+      rechargePending: [],
+      rechargeRolls: {},
       attacks: monsterTemplate.attacks ?? [],
       spells: monsterTemplate.spells ?? [],
       notes: monsterTemplate.notes ?? '',
@@ -2287,6 +2672,7 @@ export default function CombatRunner({
           combatants={combatants}
           onApply={onApplyAction}
           onSpendSpell={spendSpell}
+          onSpendRecharge={spendRecharge}
           onLog={msg => addLog(msg, round)}
           onClose={() => setActionModal(null)}
         />
@@ -2340,6 +2726,12 @@ export default function CombatRunner({
           <div className="combat-active-label">
             <div className="combat-active-title">Active Turn</div>
             <div className="combat-active-name">{activeCombatant?.name ?? '—'}</div>
+            {activeCombatant?.rechargePending?.length > 0 && (
+              <span className="tag tag-yellow" style={{ marginTop: 3, border: '1px solid var(--yellow)' }}
+                title="This monster has spent recharge abilities — roll for them in its row">
+                🎲 Roll to recharge
+              </span>
+            )}
           </div>
           <div style={{ display: 'flex', gap: 8 }}>
             <button className="btn btn-ghost" onClick={prevTurn} disabled={!canGoBack}
@@ -2371,6 +2763,7 @@ export default function CombatRunner({
               ? strategyTriggers(c.strategy, currentHp, c.maxHp)
               : { retreat: false, wounded: false };
             const strategyOpen = c.strategyOpen ?? (isActive && !isDead);
+            const rechargeList = rechargeAbilitiesOf(c);
 
             return (
               <div
@@ -2414,6 +2807,15 @@ export default function CombatRunner({
                         <span className="tag tag-green" style={{ fontSize: 9 }}>Ally</span>
                       )}
                       <TriggerChips triggers={triggers} />
+                      {rechargeList.map(ab => {
+                        const spent = !!c.rechargeSpent?.[ab.id];
+                        return (
+                          <span key={ab.id} className={`recharge-chip ${spent ? 'spent' : 'ready'}`}
+                            title={`${ab.name || 'Unnamed Ability'} (${rechargeLabel(ab)}) — ${spent ? 'spent, roll to recharge at the start of its turn' : 'ready to use'}`}>
+                            {spent ? `${ab.name || 'Ability'} · spent` : `⚡ ${ab.name || 'Ability'}`}
+                          </span>
+                        );
+                      })}
                       {c.actsNextTurn && (
                         <span style={{
                           fontSize: 10, fontWeight: 600, letterSpacing: '0.04em',
@@ -2517,6 +2919,14 @@ export default function CombatRunner({
                   </div>
                 </div>
 
+                {isActive && !isDead && (
+                  <RechargeReminder
+                    c={c}
+                    onResolve={(abilityId, result) => resolveRecharge(c.id, abilityId, result)}
+                    onRollAll={() => rollAllRecharge(c.id)}
+                  />
+                )}
+
                 {showStrategy && (
                   <CombatStrategy
                     c={c}
@@ -2530,7 +2940,7 @@ export default function CombatRunner({
                 {c.expanded && (
                   <CombatantExpand c={c} onUpdate={updateCombatant}
                     onToggleSlot={toggleSlot} onToggleCondition={toggleCondition}
-                    onSetSpellUses={setSpellUses} />
+                    onSetSpellUses={setSpellUses} onSetRechargeReady={setRechargeReady} />
                 )}
               </div>
             );
