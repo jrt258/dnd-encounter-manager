@@ -1,4 +1,5 @@
 import { useState, useMemo } from 'react';
+import { playerDetails, updatePlayerSnapshots } from '../utils/combatTracking';
 import Modal from '../components/Modal';
 import MonsterForm from '../components/MonsterForm';
 import PlayerForm from '../components/PlayerForm';
@@ -410,20 +411,12 @@ export default function EncounterBuilder({
 
   function savePlayer(data) {
     if (playerEditing === 'new') {
-      const saved = { ...data, id: Date.now().toString(), maxHp: data.hp };
+      const saved = { ...data, id: Date.now().toString() };
       setPlayers(prev => [...prev, saved]);
     } else {
-      const saved = { ...playerEditing, ...data, maxHp: data.hp };
+      const saved = { ...playerEditing, ...data };
       setPlayers(prev => prev.map(p => p.id === playerEditing.id ? saved : p));
-      // Keep encounter entry snapshots in sync
-      setEncounters(prev => prev.map(enc => ({
-        ...enc,
-        entries: enc.entries.map(entry =>
-          entry.type === 'player' && entry.sourceId === playerEditing.id
-            ? { ...entry, player: saved, name: saved.name }
-            : entry
-        ),
-      })));
+      setEncounters(prev => updatePlayerSnapshots(prev, saved));
     }
     setPlayerEditing(null);
   }
@@ -478,8 +471,16 @@ export default function EncounterBuilder({
   function addPlayer(player) {
     updateEntries(entries => {
       if (entries.some(e => e.sourceId === player.id && e.type === 'player')) return entries;
-      return [...entries, { id: uid(), sourceId: player.id, type: 'player', name: player.name, count: 1, player }];
+      return [...entries, { id: uid(), sourceId: player.id, type: 'player', name: player.name, count: 1, player: { ...playerDetails(player), id: player.id } }];
     });
+  }
+
+  function addAllPlayers() {
+    updateEntries(entries => [
+      ...entries,
+      ...players.filter(p => !entries.some(e => e.type === 'player' && e.sourceId === p.id))
+        .map(p => ({ id: uid(), sourceId: p.id, type: 'player', name: p.name, count: 1, player: { ...playerDetails(p), id: p.id } })),
+    ]);
   }
 
   function removeEntry(id) {
@@ -618,7 +619,10 @@ export default function EncounterBuilder({
               {/* Players */}
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
                 <span className="section-heading" style={{ margin: 0 }}>Party Members</span>
-                <button className="btn btn-ghost btn-sm" onClick={() => setPlayerEditing('new')}>+ New Player</button>
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <button className="btn btn-ghost btn-sm" disabled={!players.some(p => !entries.some(e => e.type === 'player' && e.sourceId === p.id))} onClick={addAllPlayers}>+ Add All Players</button>
+                  <button className="btn btn-ghost btn-sm" onClick={() => setPlayerEditing('new')}>+ New Player</button>
+                </div>
               </div>
               {players.length === 0 ? (
                 <div className="card" style={{ marginBottom: 16 }}>
@@ -636,7 +640,7 @@ export default function EncounterBuilder({
                         <div className="list-row-main">
                           <div className="list-row-title">{p.name}</div>
                           <div className="list-row-sub">
-                            {[p.class, p.level ? `Level ${p.level}` : null].filter(Boolean).join(' · ')}
+                            {[p.playerName, p.ac != null && p.ac !== '' ? `AC ${p.ac}` : null, p.passivePerception != null && p.passivePerception !== '' ? `PP ${p.passivePerception}` : null].filter(Boolean).join(' · ')}
                           </div>
                         </div>
                         <button className="btn-icon" title="Edit player"

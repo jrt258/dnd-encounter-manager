@@ -7,14 +7,14 @@ A clean, fast encounter management tool for D&D 5e Dungeon Masters. Track monste
 ## Features
 
 - **Monster Library** — Build reusable monster templates with stats, attacks, spell slots, and notes
-- **Player Roster** — Store your party's combat-relevant stats
-- **Encounter Builder** — Compose encounters from your library (with monster quantities)
+- **Player Roster** — Keep character and player names, AC, passive perception, and DM notes; players manage their own character sheets
+- **Encounter Builder** — Compose encounters from your library (with monster quantities and an Add All Players shortcut)
 - **Combat Runner** — Turn-based combat with:
-  - Initiative rolling (individual monsters, by group, or all at once)
-  - HP damage & healing
-  - Condition tracking (all 15 standard 5e conditions)
-  - Spell slot pips
-  - Combat log
+  - Manual player initiative totals; automated monster and ally rolls (individual, group, or side)
+  - Quick damage and healing: updates monster HP, logs player events without tracking player HP
+  - All 15 standard 5e conditions, exhaustion levels, custom effects, and optional expiration at a turn boundary or after in-game rounds/minutes
+  - Monster attacks, spellcasting, recharge abilities, and strategy reference
+  - Per-turn combat log with damage/healing totals and undo for the latest quick HP entry
   - Round counter
 
 All data is saved to your browser's `localStorage` — no account, no server, no internet required after first load.
@@ -54,6 +54,16 @@ You should see something like `v20.x.x`.
 5. Open your browser to **http://localhost:5173**
 
 To stop the app, press `Ctrl+C` in the terminal.
+
+### Tests
+
+Run `npm test` for the combat-tracking regression tests and `npm run build` for the production build.
+
+### Combat tracking
+
+- Enter the final damage after table adjudication (saves, resistance, etc.). The quick controls log each event, total reported damage, and actual healing for monsters; player HP belongs to the player. Direct HP corrections are logged separately rather than counted as damage or healing.
+- Duration effects expire at the same initiative position after the chosen number of rounds (one in-game minute equals ten rounds). A skipped defeated creature's initiative position can still expire an effect. Previous Turn navigates backward but does not rewind already-resolved effects or HP.
+- Existing saved player records retain any legacy character-sheet fields; only DM-facing details are displayed or used in new combat.
 
 ---
 
