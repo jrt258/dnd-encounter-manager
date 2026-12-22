@@ -1478,3 +1478,165 @@ select {
 .log-turn { border-bottom: 1px solid var(--border); padding: 8px 0; }
 .log-turn-heading { font-size: 11px; font-weight: 700; padding: 3px 12px; color: var(--text); }
 .log-turn-totals { padding: 5px 12px; font-size: 11px; font-weight: 600; color: var(--text2); }
+
+/* ── Sticky initiative carousel (Combat Runner only) ───────────────────────── */
+.combat-runner { min-width: 0; }
+.combat-sticky-header {
+  position: sticky;
+  /* Offset the page-content's 20px inset so no scrolling content peeks above. */
+  top: -20px;
+  z-index: 30;
+  padding: 5px 0 7px;
+  margin-top: -5px;
+  background: var(--bg);
+}
+.combat-sticky-header .combat-header {
+  padding: 5px 10px;
+  gap: 10px;
+  margin: 0 0 6px;
+  flex-wrap: wrap;
+}
+.combat-sticky-header .combat-round { min-width: 47px; padding-right: 10px; }
+.combat-sticky-header .combat-round-num { font-size: 22px; }
+.combat-active-jump {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  padding: 0;
+  border: none;
+  background: none;
+  cursor: pointer;
+  font: inherit;
+  min-width: 100px;
+}
+.combat-active-jump .combat-active-name { max-width: 100%; }
+.combat-active-jump:hover .combat-active-name { color: var(--accent); }
+.combat-turn-controls, .combat-secondary-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.combat-secondary-controls {
+  gap: 4px;
+}
+.combat-sticky-header button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.initiative-carousel {
+  display: flex;
+  align-items: stretch;
+  min-width: 0;
+  gap: 5px;
+}
+.initiative-scroll {
+  align-self: stretch;
+  flex-shrink: 0;
+  padding: 0 7px;
+  font-size: 20px;
+  line-height: 1;
+  background: var(--surface);
+}
+.initiative-track {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 2px 2px 5px;
+  position: relative;
+  overscroll-behavior-x: contain;
+  scrollbar-width: thin;
+}
+.initiative-card {
+  flex: 0 0 174px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  text-align: left;
+  padding: 6px 9px 5px;
+  gap: 2px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+.initiative-card:hover { background: var(--surface2); }
+.initiative-card.is-active {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+  background: var(--accent-bg);
+}
+.initiative-card.is-selected { border-color: var(--blue); box-shadow: 0 0 0 1px var(--blue); }
+.initiative-card:focus-visible, .combat-active-jump:focus-visible, .initiative-scroll:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 1px;
+}
+.initiative-card-top { display: flex; align-items: center; gap: 3px; min-width: 0; }
+.initiative-card-status {
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  color: var(--text2);
+  white-space: nowrap;
+}
+.initiative-card.is-active .initiative-card-status { color: var(--accent-text); }
+.initiative-card-init { margin-left: auto; color: var(--text2); font: 12px 'DM Mono', monospace; }
+.initiative-card-name {
+  font-size: 13px;
+  font-weight: 700;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  width: 100%;
+}
+.initiative-card-stats {
+  font-size: 11px;
+  color: var(--text2);
+  white-space: nowrap;
+}
+.initiative-hp-space { height: 4px; display: block; width: 100%; }
+.initiative-hp-space .hp-bar-track, .initiative-hp-space .hp-bar-fill { display: block; height: 4px; }
+.initiative-effect-list {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  height: 16px;
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.initiative-effect-list .condition-chip { flex-shrink: 0; padding: 1px 4px; font-size: 10px; white-space: nowrap; }
+.initiative-effect-more, .initiative-alert { font-size: 10px; color: var(--text2); flex-shrink: 0; }
+.initiative-alert { color: var(--amber-text); overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1; }
+.initiative-round-divider {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-left: 1px dashed var(--border-strong);
+  padding-left: 5px;
+  font: 11px 'DM Mono', monospace;
+  color: var(--text2);
+}
+.initiative-empty { padding: 18px 8px; color: var(--text2); font-size: 12px; }
+
+.combat-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-items: start; }
+.combat-body.with-log { grid-template-columns: minmax(0, 1fr) minmax(260px, 320px); }
+.combatant-list, .combat-log-panel { min-width: 0; }
+.combat-log-panel[hidden] { display: none; }
+.combatant-row.inspected-row:not(.active-turn) { border-color: var(--blue); box-shadow: 0 0 0 1px var(--blue-bg); }
+
+@media (max-width: 1150px) {
+  .combat-body.with-log { grid-template-columns: minmax(0, 1fr); }
+  .combat-log-panel { grid-row: 1; }
+  .combat-sticky-header .combat-secondary-controls { flex: 1 1 100%; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .initiative-card, .initiative-card .hp-bar-fill { transition: none; }
+}

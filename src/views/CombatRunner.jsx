@@ -1,4 +1,5 @@
-import { useState, useRef, useEffect } from 'react';
+import { useState, useRef, useEffect, useLayoutEffect, Fragment } from 'react';
+import { initiativeQueue, expandCombatant } from '../utils/initiativeNavigation';
 import { isPlayer, isDefeated, playerDetails, wholePositive, turnContext, makeExpiration, expirationLabel, conditionLabel, expireAtBoundary, forwardTurn, applyHealth, canUndoHealth, groupCombatLog } from '../utils/combatTracking';
 import Modal from '../components/Modal';
 import MonsterForm from '../components/MonsterForm';
@@ -322,6 +323,7 @@ function combatantToMonster(c) {
 
 // condition is now { id, turns } — turns === null means indefinite
 const EXTRA_EFFECTS = [
+  { id: 'hidden', label: 'Hidden', color: '#475569', bg: '#e2e8f0' },
   { id: 'concentrating', label: 'Concentrating', color: '#2563eb', bg: '#dbeafe' },
   { id: 'surprised', label: 'Surprised', color: '#b45309', bg: '#fef3c7' },
   { id: 'downed', label: 'Downed', color: '#b91c1c', bg: '#fee2e2' },
@@ -338,6 +340,129 @@ function ConditionChip({ condition, combatants, affectedId, onRemove }) {
       {condition.expiration && <span style={{ opacity: 0.8 }}> ⏱</span>}
       {onRemove && <button className="effect-remove" type="button" title={`Remove ${conditionLabel(condition)}`} aria-label={`Remove ${conditionLabel(condition)}`} onClick={e => { e.stopPropagation(); onRemove(condition.id); }}>×</button>}
     </span>
+  );
+}
+
+// The strip is a view of combatants, not a second initiative tracker. A card
+// only navigates to its row; Next/Prev are the sole turn-advancement controls.
+function InitiativeCarousel({ combatants, turnIdx, round, selectedId, onInspect }) {
+  const queue = initiativeQueue(combatants, turnIdx, round);
+  const activeId = combatants[turnIdx]?.id;
+  const trackRef = useRef(null);
+  const previousRef = useRef(null);
+  const [overflow, setOverflow] = useState({ left: false, right: false });
+  const reducedMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  function measureOverflow() {
+    const track = trackRef.current;
+    if (!track) return;
+    const left = track.scrollLeft > 2;
+    const right = track.scrollLeft + track.clientWidth < track.scrollWidth - 2;
+    setOverflow(old => old.left === left && old.right === right ? old : { left, right });
+  }
+
+  // Reset to the active card on a real turn change, never while inspecting.
+  // Animate the finite, keyed cards from their previous positions rather than
+  // creating duplicate copies of combatants or changing their initiative.
+  useLayoutEffect(() => {
+    const track = trackRef.current;
+    if (!track) return;
+    const cards = Array.from(track.querySelectorAll('[data-initiative-id]'));
+    const prior = previousRef.current;
+    const turnChanged = prior && (prior.activeId !== activeId || prior.round !== round);
+    const positions = new Map(cards.map(card => [card.dataset.initiativeId, card.offsetLeft]));
+    if (turnChanged) {
+      const wasAtStart = track.scrollLeft < 3;
+      track.scrollLeft = 0;
+      for (const card of cards) {
+        card.getAnimations?.().forEach(animation => animation.cancel());
+        if (!wasAtStart || reducedMotion() || !card.animate) continue;
+        const old = prior.positions.get(card.dataset.initiativeId);
+        if (old === undefined) continue;
+        const delta = old - positions.get(card.dataset.initiativeId);
+        if (!delta) continue;
+        // The completed turn wraps to the far end instead of flying across
+        // every remaining card in the queue.
+        const wrapped = card.dataset.initiativeId === prior.activeId && delta < 0;
+        const steps = wrapped || Math.abs(delta) > card.offsetWidth * 2
+          ? [{ opacity: 0 }, { opacity: 1 }]
+          : [{ transform: 'translateX(' + delta + 'px)' }, { transform: 'translateX(0)' }];
+        card.animate(steps, { duration: 220, easing: 'ease-out' });
+      }
+    }
+    previousRef.current = { activeId, round, positions };
+    measureOverflow();
+  });
+
+  useEffect(() => {
+    const track = trackRef.current;
+    if (!track || !window.ResizeObserver) return;
+    const observer = new ResizeObserver(measureOverflow);
+    observer.observe(track);
+    return () => observer.disconnect();
+  }, []);
+
+  function scrollCards(direction) {
+    const track = trackRef.current;
+    if (!track) return;
+    track.scrollBy({ left: direction * Math.max(165, track.clientWidth * 0.7),
+      behavior: reducedMotion() ? 'auto' : 'smooth' });
+  }
+
+  return (
+    <div className="initiative-carousel">
+      <button type="button" className="btn btn-ghost initiative-scroll" aria-label="Scroll initiative left"
+        title="View earlier cards" disabled={!overflow.left} onClick={() => scrollCards(-1)}>‹</button>
+      <div ref={trackRef} className="initiative-track" onScroll={measureOverflow} role="group" aria-label="Upcoming initiative order">
+        {queue.length === 0 && <div className="initiative-empty">No active combatants. Heal a defeated monster to return it to initiative.</div>}
+        {queue.map(({ combatant: c, round: cardRound, active }, i) => {
+          const player = isPlayer(c);
+          const hp = player ? null : c.maxHp - c.damage;
+          const hpPct = c.maxHp > 0 ? Math.max(0, Math.min(100, hp / c.maxHp * 100)) : 0;
+          const triggers = player ? {} : strategyTriggers(c.strategy, hp, c.maxHp);
+          const effects = c.conditions ?? [];
+          const hints = [
+            c.rechargePending?.length > 0 ? 'Roll to recharge' : null,
+            triggers.retreat ? 'Retreat' : null,
+            triggers.wounded ? 'Wounded' : null,
+            c.actsNextTurn ? 'New combatant' : null,
+          ].filter(Boolean);
+          const status = active ? 'Active turn' : (i === 1 && queue[0].active || i === 0) ? 'Up next' : c.isAlly ? 'Ally' : player ? 'Player' : 'Monster';
+          const stats = [!player && hp + '/' + c.maxHp + ' HP', 'AC ' + (c.ac === '' ? '—' : c.ac ?? '—'),
+            player && 'PP ' + (c.passivePerception === '' ? '—' : c.passivePerception ?? '—')].filter(Boolean).join(' · ');
+          const detail = [status, c.name, 'Initiative ' + (c.initiative ?? '—'), stats, ...effects.map(conditionLabel), ...hints].join(' · ');
+          const startsRound = cardRound > (i === 0 ? round : queue[i - 1].round);
+          return <Fragment key={c.id}>
+            {startsRound && <div className="initiative-round-divider" title={'Round ' + cardRound + ' begins'}>R{cardRound}</div>}
+            <button type="button" data-initiative-id={c.id}
+              className={['initiative-card', active && 'is-active', selectedId === c.id && !active && 'is-selected'].filter(Boolean).join(' ')}
+              aria-current={active ? 'step' : undefined}
+              aria-label={'Inspect ' + detail} title={detail}
+              onClick={() => onInspect(c.id)}>
+              <span className="initiative-card-top">
+                <span className={'combatant-dot ' + (player ? 'dot-player' : 'dot-monster')} style={sideDotStyle(c)} />
+                <span className="initiative-card-status">{status}</span>
+                <span className="initiative-card-init" title="Initiative">{c.initiative ?? '—'}</span>
+              </span>
+              <span className="initiative-card-name">{c.name}</span>
+              <span className="initiative-card-stats">{stats}</span>
+              <span className="initiative-hp-space">
+                {!player && <span className="hp-bar-track"><span className="hp-bar-fill" style={{ width: hpPct + '%', background: hpBarColor(hpStatus(hp, c.maxHp)) }} /></span>}
+              </span>
+              <span className="initiative-effect-list">
+                {effects.slice(0, 2).map(effect => <ConditionChip key={effect.id} condition={effect} combatants={combatants} affectedId={c.id} />)}
+                {effects.length > 2 && <span className="initiative-effect-more">+{effects.length - 2}</span>}
+                {hints.length > 0 && <span className="initiative-alert" title={hints.join(' · ')}>⚠ {hints[0]}{hints.length > 1 ? ' +' + (hints.length - 1) : ''}</span>}
+              </span>
+            </button>
+          </Fragment>;
+        })}
+        {queue.length > 0 && queue[queue.length - 1].round === round &&
+          <div className="initiative-round-divider" title={'Round ' + (round + 1) + ' begins'}>R{round + 1}</div>}
+      </div>
+      <button type="button" className="btn btn-ghost initiative-scroll" aria-label="Scroll initiative right"
+        title="View upcoming cards" disabled={!overflow.right} onClick={() => scrollCards(1)}>›</button>
+    </div>
   );
 }
 
@@ -2196,6 +2321,34 @@ export default function CombatRunner({
   log, setLog,
 }) {
   const [actionModal, setActionModal] = useState(null);
+  const [showLog, setShowLog] = useState(false);
+  const [jumpRequest, setJumpRequest] = useState(null);
+  const headerRef = useRef(null);
+  const rowRefs = useRef(new Map());
+
+  function requestJump(id) {
+    if (id) setJumpRequest({ id });
+  }
+
+  function inspectCombatant(id) {
+    // Inspecting another creature does not change the active turn or log context.
+    setCombatants(prev => expandCombatant(prev, id));
+    requestJump(id);
+  }
+
+  useLayoutEffect(() => {
+    if (screen !== 'combat' || !jumpRequest) return;
+    const row = rowRefs.current.get(jumpRequest.id);
+    const header = headerRef.current;
+    const scroller = header?.closest('.page-content');
+    if (!row || !header || !scroller) return;
+    const stickyOffset = Math.max(0, parseFloat(getComputedStyle(scroller).paddingTop)
+      + (parseFloat(getComputedStyle(header).top) || 0));
+    const top = scroller.scrollTop + row.getBoundingClientRect().top
+      - scroller.getBoundingClientRect().top - stickyOffset - header.offsetHeight - 8;
+    scroller.scrollTo({ top: Math.max(0, top),
+      behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+  }, [jumpRequest, screen]);
   const [conditionEditingId, setConditionEditingId] = useState(null);
   const [addMonsterOpen, setAddMonsterOpen] = useState(false);
   // Full-stat edit of a single instance, and the follow-up "push to library?" prompt
@@ -2225,7 +2378,8 @@ export default function CombatRunner({
   }
 
   function handleStartCombat(sortedCombatants) {
-    setCombatants(sortedCombatants);
+    setCombatants(expandCombatant(sortedCombatants, sortedCombatants[0]?.id));
+    requestJump(sortedCombatants[0]?.id);
     setRound(1); setTurnIdx(0); setLog([]);
     addLog('⚔️  Combat started!', 1, { turnId: null, turnName: 'Combat' });
     if (sortedCombatants[0]) addLog(`${sortedCombatants[0].name}'s turn`, 1, turnContext(sortedCombatants[0], 1));
@@ -2236,6 +2390,7 @@ export default function CombatRunner({
     if (!confirm('End combat and return to encounter select?')) return;
     setScreen('select');
     setSelectedEncounter(null);
+    setJumpRequest(null);
     setCombatants([]);
     setRound(1); setTurnIdx(0); setLog([]);
   }
@@ -2254,10 +2409,11 @@ export default function CombatRunner({
     setCombatants(list.map((c, i) => {
       let cleared = c.strategyOpen === undefined ? c : { ...c, strategyOpen: undefined };
       if (i === next.index && cleared.actsNextTurn) cleared = { ...cleared, actsNextTurn: false };
-      return i === next.index ? startTurnRecharge(cleared) : endTurnRecharge(cleared);
+      return i === next.index ? startTurnRecharge({ ...cleared, expanded: true }) : endTurnRecharge(cleared);
     }));
     setTurnIdx(next.index);
     setRound(next.round);
+    requestJump(list[next.index].id);
     const nextContext = turnContext(list[next.index], next.round);
     if (next.round !== round) addLog(`── Round ${next.round} begins ──`, next.round, nextContext);
     addLog(`${list[next.index].name}'s turn`, next.round, nextContext);
@@ -2279,10 +2435,11 @@ export default function CombatRunner({
     if (newRound < 1) return;
     setCombatants(list => list.map((c, i) => {
       const cleared = c.strategyOpen === undefined ? c : { ...c, strategyOpen: undefined };
-      return i === prev ? startTurnRecharge(cleared) : endTurnRecharge(cleared);
+      return i === prev ? startTurnRecharge({ ...cleared, expanded: true }) : endTurnRecharge(cleared);
     }));
     setTurnIdx(prev);
     setRound(newRound);
+    requestJump(combatants[prev].id);
     addLog(`↩ Back to ${combatants[prev].name}'s turn (effects are not rewound)`, newRound, turnContext(combatants[prev], newRound));
   }
 
@@ -2732,7 +2889,7 @@ export default function CombatRunner({
   const conditionTarget = combatants.find(c => c.id === conditionEditingId);
 
   return (
-    <div style={{ display: 'flex', gap: 16, alignItems: 'flex-start' }}>
+    <div className="combat-runner">
 
       {conditionTarget && <Modal title={`${conditionTarget.name} — Conditions`} onClose={() => setConditionEditingId(null)}>
         <ConditionToggleGrid c={conditionTarget} combatants={combatants} onToggle={toggleCondition} />
@@ -2790,40 +2947,41 @@ export default function CombatRunner({
         </Modal>
       )}
 
-      {/* Main combatant list — slightly narrower to give log more room */}
-      <div style={{ flex: '0 0 auto', width: 'calc(100% - 340px)', minWidth: 0 }}>
-
-        {/* Combat header */}
+      {/* Sticky full-width initiative and combat controls */}
+      <div className="combat-sticky-header" ref={headerRef}>
         <div className="combat-header">
           <div className="combat-round">
             <span className="combat-round-label">Round</span>
             <span className="combat-round-num">{round}</span>
           </div>
-          <div className="combat-active-label">
-            <div className="combat-active-title">Active Turn</div>
-            <div className="combat-active-name">{activeCombatant?.name ?? '—'}</div>
-            {activeCombatant?.rechargePending?.length > 0 && (
-              <span className="tag tag-yellow" style={{ marginTop: 3, border: '1px solid var(--yellow)' }}
-                title="This monster has spent recharge abilities — roll for them in its row">
-                🎲 Roll to recharge
-              </span>
-            )}
-          </div>
-          <div style={{ display: 'flex', gap: 8 }}>
+          <button type="button" className="combat-active-label combat-active-jump"
+            onClick={() => activeCombatant && inspectCombatant(activeCombatant.id)}
+            disabled={!activeCombatant} title="Return to the active combatant">
+            <span className="combat-active-title">Active Turn</span>
+            <span className="combat-active-name">{activeCombatant?.name ?? '—'}{isDefeated(activeCombatant) ? ' (defeated)' : ''}</span>
+          </button>
+          <div className="combat-turn-controls">
             <button className="btn btn-ghost" onClick={prevTurn} disabled={!canGoBack}
-              style={{ opacity: canGoBack ? 1 : 0.5 }}
               title={canGoBack ? 'Go back to the previous turn' : 'Already at the first turn of combat'}>
               ← Prev Turn
             </button>
             <button className="btn btn-accent" onClick={nextTurn} disabled={!combatants.some(c => !isDefeated(c))}>Next Turn →</button>
-            <button className="btn btn-ghost btn-sm" style={{ color: 'var(--text2)' }} onClick={syncFromLibrary}
-              title="Pull the latest library stats into all non-edited instances (preserves current HP & conditions)">
-              🔄 Sync
-            </button>
-            <button className="btn btn-ghost btn-sm" style={{ color: 'var(--text2)' }} onClick={() => setAddMonsterOpen(true)}>+ Monster</button>
-            <button className="btn btn-ghost" style={{ color: 'var(--accent)' }} onClick={endCombat}>End Combat</button>
+          </div>
+          <div className="combat-secondary-controls">
+            <button className="btn btn-ghost btn-sm" disabled={!undoAvailable} onClick={undoHealth} title="Undo the most recent quick damage or healing entry on this turn">Undo HP</button>
+            <button className="btn btn-ghost btn-sm" aria-expanded={showLog} aria-controls="combat-log-panel" onClick={() => setShowLog(v => !v)}>{showLog ? 'Hide Log' : 'Show Log'}</button>
+            <button className="btn btn-ghost btn-sm" onClick={syncFromLibrary}
+              title="Pull the latest library stats into all non-edited instances (preserves current HP & conditions)">🔄 Sync</button>
+            <button className="btn btn-ghost btn-sm" onClick={() => setAddMonsterOpen(true)}>+ Monster</button>
+            <button className="btn btn-ghost btn-sm" style={{ color: 'var(--accent)' }} onClick={endCombat}>End Combat</button>
           </div>
         </div>
+        <InitiativeCarousel combatants={combatants} turnIdx={turnIdx} round={round}
+          selectedId={jumpRequest?.id} onInspect={inspectCombatant} />
+      </div>
+
+      <div className={showLog ? 'combat-body with-log' : 'combat-body'}>
+      <div className="combatant-list">
 
         {/* Combatant rows */}
         <div>
@@ -2845,8 +3003,10 @@ export default function CombatRunner({
             return (
               <div
                 key={c.id}
+                ref={node => { if (node) rowRefs.current.set(c.id, node); else rowRefs.current.delete(c.id); }}
                 className={[
                   'combatant-row',
+                  jumpRequest?.id === c.id && !isActive ? 'inspected-row' : '',
                   isActive ? 'active-turn' : '',
                   isDead   ? 'dead' : '',
                   draggingId === c.id ? 'dragging' : '',
@@ -2959,7 +3119,7 @@ export default function CombatRunner({
                   {!player && <div style={{ borderLeft: '1px solid var(--border)', paddingLeft: 8, paddingRight: 4, display: 'flex', alignItems: 'center' }}>
                     <button
                       className="btn btn-ghost btn-sm"
-                      style={{ fontSize: 11, fontWeight: 700, letterSpacing: '0.04em', color: isDead ? 'var(--text3)' : 'var(--text2)' }}
+                      style={{ fontSize: 11, fontWeight: 500, color: 'var(--text2)' }}
                       disabled={isDead}
                       onClick={() => setActionModal(c)}
                       title="Use an action or attack"
@@ -3030,13 +3190,10 @@ export default function CombatRunner({
         </div>
       </div>
 
-      {/* Combat log — wider */}
-      <div style={{ width: 320, flexShrink: 0 }}>
+      {/* Keep the full event log available without permanently reserving space. */}
+      <aside className="combat-log-panel" id="combat-log-panel" hidden={!showLog}>
         <div className="combat-log">
-          <div className="combat-log-header" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-            Combat Log
-            <button className="btn btn-ghost btn-sm" disabled={!undoAvailable} onClick={undoHealth} title="Undo the most recent quick damage or healing entry on this turn">Undo HP</button>
-          </div>
+          <div className="combat-log-header">Combat Log</div>
           <div className="combat-log-entries">
             {log.length === 0 && (
               <div style={{ padding: '12px', color: 'var(--text3)', fontSize: 12, fontFamily: 'DM Mono, monospace' }}>
@@ -3059,6 +3216,7 @@ export default function CombatRunner({
             ))}
           </div>
         </div>
+      </aside>
       </div>
     </div>
   );

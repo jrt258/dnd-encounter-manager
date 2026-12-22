@@ -15,7 +15,7 @@ A clean, fast encounter management tool for D&D 5e Dungeon Masters. Track monste
   - All 15 standard 5e conditions, exhaustion levels, custom effects, and optional expiration at a turn boundary or after in-game rounds/minutes
   - Monster attacks, spellcasting, recharge abilities, and strategy reference
   - Per-turn combat log with damage/healing totals and undo for the latest quick HP entry
-  - Round counter
+  - Sticky, rotating initiative cards with round boundaries; inspect any combatant without changing turns
 
 All data is saved to your browser's `localStorage` — no account, no server, no internet required after first load.
 
@@ -61,6 +61,8 @@ Run `npm test` for the combat-tracking regression tests and `npm run build` for 
 
 ### Combat tracking
 
+- Click an initiative card to scroll to and expand that creature's block without changing the active turn. Next/Prev Turn rotate the queue and expand the new active combatant, leaving other blocks as they were. Defeated monsters remain in the list and return to the initiative queue if healed. The active-turn name returns you to the current creature.
+- The combat log can be shown or hidden; Undo HP remains in the pinned header. Hidden is a separate, manually adjudicated effect from Invisible, with the same optional expiration settings.
 - Enter the final damage after table adjudication (saves, resistance, etc.). The quick controls log each event, total reported damage, and actual healing for monsters; player HP belongs to the player. Direct HP corrections are logged separately rather than counted as damage or healing.
 - Duration effects expire at the same initiative position after the chosen number of rounds (one in-game minute equals ten rounds). A skipped defeated creature's initiative position can still expire an effect. Previous Turn navigates backward but does not rewind already-resolved effects or HP.
 - Existing saved player records retain any legacy character-sheet fields; only DM-facing details are displayed or used in new combat.
