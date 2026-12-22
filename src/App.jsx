@@ -190,7 +190,7 @@ export default function App() {
           </div>
         </div>
 
-        <div className={"page-content" + (tab === 'encounter' ? ' encounter-builder-page' : '')}>
+        <div className={"page-content" + (tab === 'encounter' ? ' encounter-builder-page' : tab === 'monsters' ? ' monster-library-page' : '')}>
           {tab === 'monsters' && (
             <MonsterLibrary
               monsters={monsters}
