@@ -168,7 +168,7 @@ function clampRechargeState(c, abilities) {
   };
 }
 
-function buildCombatants(entries, roster = []) {
+export function buildCombatants(entries, roster = []) {
   const result = [];
   for (const entry of entries) {
     if (entry.type === 'player') {

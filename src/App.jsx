@@ -2,7 +2,8 @@ import { useState, useMemo, useEffect } from 'react';
 import MonsterLibrary from './views/MonsterLibrary';
 import PlayerRoster from './views/PlayerRoster';
 import EncounterBuilder from './views/EncounterBuilder';
-import CombatRunner from './views/CombatRunner';
+import CombatRunner, { buildCombatants } from './views/CombatRunner';
+import { builderLaunchAction } from './utils/encounterBuilder';
 import { useLocalStorage } from './hooks/useLocalStorage';
 import { DEFAULT_MONSTERS } from './defaultMonsters';
 import { normalizeMonster, monsterNeedsMigration } from './utils/helpers';
@@ -119,6 +120,19 @@ export default function App() {
   // Show a "live combat" indicator badge on the nav item
   const combatActive = combatScreen === 'combat';
 
+  function runEncounterFromBuilder(encounter) {
+    const action = builderLaunchAction(combatScreen, encounter);
+    if (action === 'resume') { setTab('combat'); return; }
+    if (action === 'disabled') return;
+    // An unfinished initiative setup is not a live fight, but don't silently
+    // throw away the DM's previous rolls if they start a fresh setup.
+    if (combatScreen !== 'select' && !confirm('Restart initiative setup using the selected encounter?')) return;
+    setCombatSelectedEncounter(encounter);
+    setCombatPendingCombatants(buildCombatants(encounter.entries, players));
+    setCombatScreen('mode');
+    setTab('combat');
+  }
+
   return (
     <div className="app-shell">
       {/* ── Sidebar ── */}
@@ -176,7 +190,7 @@ export default function App() {
           </div>
         </div>
 
-        <div className="page-content">
+        <div className={"page-content" + (tab === 'encounter' ? ' encounter-builder-page' : '')}>
           {tab === 'monsters' && (
             <MonsterLibrary
               monsters={monsters}
@@ -204,6 +218,9 @@ export default function App() {
               setEncounters={setEncounters}
               activeEncounterId={activeEncounterId}
               setActiveEncounterId={setActiveEncounterId}
+              onRunEncounter={runEncounterFromBuilder}
+              combatActive={combatActive}
+              combatName={combatSelectedEncounter?.name}
             />
           )}
           {/* Always mount CombatRunner but hide when not on combat tab — preserves state */}

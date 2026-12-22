@@ -8,7 +8,7 @@ A clean, fast encounter management tool for D&D 5e Dungeon Masters. Track monste
 
 - **Monster Library** — Build reusable monster templates with stats, attacks, spell slots, and notes
 - **Player Roster** — Keep character and player names, AC, passive perception, and DM notes; players manage their own character sheets
-- **Encounter Builder** — Compose encounters from your library (with monster quantities and an Add All Players shortcut)
+- **Encounter Builder** — Compose encounters from your library with independently scrolling desktop columns, collapsible party sections, compact filters, bulk monster quantities, and a direct Run Encounter shortcut
 - **Combat Runner** — Turn-based combat with:
   - Manual player initiative totals; automated monster and ally rolls (individual, group, or side)
   - Quick damage and healing: updates monster HP, logs player events without tracking player HP
@@ -58,6 +58,12 @@ To stop the app, press `Ctrl+C` in the terminal.
 ### Tests
 
 Run `npm test` for the combat-tracking regression tests and `npm run build` for the production build.
+
+### Encounter Builder
+
+- The party picker collapses automatically once all roster members are added unless you manually expand or collapse it; both party sections remember your choices in the browser.
+- Monster search and filters stay visible above the result list. Add up to 100 of a monster in one batch; existing groups and per-instance plans are preserved. The library shows how many are already included and can filter to custom, recently added, allied, or enemy monsters.
+- Use Run Encounter to jump directly to initiative setup. While combat is active, the button resumes that fight instead of replacing it.
 
 ### Combat tracking
 
