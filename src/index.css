@@ -1456,3 +1456,25 @@ select {
 }
 .recharge-chip.ready { background: var(--green-bg); color: var(--green-text); }
 .recharge-chip.spent { background: var(--surface2); color: var(--text3); }
+
+/* Scoped combat tracking controls; retain the existing row and strategy layout. */
+.quick-health {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 4px 14px 8px 48px;
+}
+.quick-health input { width: 72px; padding: 4px 6px; font-size: 12px; }
+.effect-remove {
+  background: none;
+  border: none;
+  color: inherit;
+  cursor: pointer;
+  padding: 0 2px;
+  font: inherit;
+  line-height: 1;
+}
+.log-turn { border-bottom: 1px solid var(--border); padding: 8px 0; }
+.log-turn-heading { font-size: 11px; font-weight: 700; padding: 3px 12px; color: var(--text); }
+.log-turn-totals { padding: 5px 12px; font-size: 11px; font-weight: 600; color: var(--text2); }

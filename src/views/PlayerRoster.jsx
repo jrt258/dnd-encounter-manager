@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { Fragment, useState } from 'react';
+import { updatePlayerSnapshots } from '../utils/combatTracking';
 import PlayerForm from '../components/PlayerForm';
 import Modal from '../components/Modal';
 
@@ -7,7 +8,7 @@ function SortIcon({ col, sortCol, sortDir }) {
   return <span style={{ marginLeft: 4 }}>{sortDir === 'asc' ? '↑' : '↓'}</span>;
 }
 
-export default function PlayerRoster({ players, setPlayers, externalEditing, setExternalEditing }) {
+export default function PlayerRoster({ players, setPlayers, setEncounters, externalEditing, setExternalEditing }) {
   const [editing, setEditing]   = useState(null);
   const [expanded, setExpanded] = useState(null);
   const [sortCol, setSortCol]   = useState('name');
@@ -28,7 +29,9 @@ export default function PlayerRoster({ players, setPlayers, externalEditing, set
     if (effectiveEditing === 'new') {
       setPlayers(prev => [...prev, { ...data, id: Date.now().toString() }]);
     } else {
-      setPlayers(prev => prev.map(p => p.id === effectiveEditing.id ? { ...effectiveEditing, ...data } : p));
+      const saved = { ...effectiveEditing, ...data };
+      setPlayers(prev => prev.map(p => p.id === effectiveEditing.id ? saved : p));
+      setEncounters?.(prev => updatePlayerSnapshots(prev, saved));
     }
     setEffectiveEditing(null);
   }
@@ -41,7 +44,7 @@ export default function PlayerRoster({ players, setPlayers, externalEditing, set
 
   const sorted = [...players].sort((a, b) => {
     let va, vb;
-    if (sortCol === 'hp' || sortCol === 'ac' || sortCol === 'level') {
+    if (sortCol === 'ac' || sortCol === 'passivePerception') {
       va = a[sortCol] ?? 0; vb = b[sortCol] ?? 0;
     } else {
       va = (a[sortCol] ?? '').toLowerCase(); vb = (b[sortCol] ?? '').toLowerCase();
@@ -68,24 +71,18 @@ export default function PlayerRoster({ players, setPlayers, externalEditing, set
                 <th onClick={() => handleSort('name')} className={sortCol === 'name' ? 'sorted' : ''}>
                   Character <SortIcon col="name" sortCol={sortCol} sortDir={sortDir} />
                 </th>
-                <th onClick={() => handleSort('class')} className={sortCol === 'class' ? 'sorted' : ''}>
-                  Class <SortIcon col="class" sortCol={sortCol} sortDir={sortDir} />
-                </th>
-                <th onClick={() => handleSort('level')} className={sortCol === 'level' ? 'sorted' : ''} style={{ textAlign: 'center' }}>
-                  Lvl <SortIcon col="level" sortCol={sortCol} sortDir={sortDir} />
-                </th>
-                <th onClick={() => handleSort('hp')} className={sortCol === 'hp' ? 'sorted' : ''} style={{ textAlign: 'center' }}>
-                  HP <SortIcon col="hp" sortCol={sortCol} sortDir={sortDir} />
-                </th>
                 <th onClick={() => handleSort('ac')} className={sortCol === 'ac' ? 'sorted' : ''} style={{ textAlign: 'center' }}>
                   AC <SortIcon col="ac" sortCol={sortCol} sortDir={sortDir} />
+                </th>
+                <th onClick={() => handleSort('passivePerception')} className={sortCol === 'passivePerception' ? 'sorted' : ''} style={{ textAlign: 'center' }}>
+                  Passive Perception <SortIcon col="passivePerception" sortCol={sortCol} sortDir={sortDir} />
                 </th>
                 <th style={{ width: 80 }}></th>
               </tr>
             </thead>
             <tbody>
               {sorted.map(p => (
-                <>
+                <Fragment key={p.id}>
                   <tr
                     key={p.id}
                     className={expanded === p.id ? 'expanded-row' : ''}
@@ -93,23 +90,13 @@ export default function PlayerRoster({ players, setPlayers, externalEditing, set
                   >
                     <td>
                       <div className="table-name">{p.name}</div>
-                      {(p.race || p.playerName) && (
-                        <div className="table-sub">
-                          {[p.race, p.playerName ? `Player: ${p.playerName}` : null].filter(Boolean).join(' · ')}
-                        </div>
-                      )}
-                    </td>
-                    <td>
-                      {p.class ? <span className="tag tag-blue">{p.class}</span> : <span className="text-muted">—</span>}
+                      {p.playerName && <div className="table-sub">Player: {p.playerName}</div>}
                     </td>
                     <td style={{ textAlign: 'center' }}>
-                      <span className="table-mono">{p.level ?? '—'}</span>
+                      <span className="tag tag-gray mono">{p.ac === '' ? '—' : p.ac ?? '—'}</span>
                     </td>
                     <td style={{ textAlign: 'center' }}>
-                      <span className="tag tag-green mono">{p.hp ?? '—'}</span>
-                    </td>
-                    <td style={{ textAlign: 'center' }}>
-                      <span className="tag tag-gray mono">{p.ac ?? '—'}</span>
+                      <span className="table-mono">{p.passivePerception === '' ? '—' : p.passivePerception ?? '—'}</span>
                     </td>
                     <td>
                       <div className="table-actions" onClick={e => e.stopPropagation()}>
@@ -141,74 +128,15 @@ export default function PlayerRoster({ players, setPlayers, externalEditing, set
                   {/* Expanded detail */}
                   {expanded === p.id && (
                     <tr className="table-expand-row" key={`${p.id}-expand`}>
-                      <td colSpan={6}>
+                      <td colSpan={4}>
                         <div className="table-expand-content">
-                          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 20 }}>
-
-                            {/* Ability scores */}
-                            {p.abilities && (
-                              <div>
-                                <div className="section-heading" style={{ marginTop: 0 }}>Ability Scores</div>
-                                <div className="ability-grid">
-                                  {['str','dex','con','int','wis','cha'].map(ab => {
-                                    const score = p.abilities?.[ab] ?? 10;
-                                    const mod   = Math.floor((score - 10) / 2);
-                                    return (
-                                      <div className="ability-cell" key={ab}>
-                                        <span className="ability-name">{ab.toUpperCase()}</span>
-                                        <span className="ability-score">{score}</span>
-                                        <span className="ability-mod">{mod >= 0 ? `+${mod}` : mod}</span>
-                                      </div>
-                                    );
-                                  })}
-                                </div>
-                              </div>
-                            )}
-
-                            {/* Extra stats */}
-                            <div>
-                              <div className="section-heading" style={{ marginTop: 0 }}>Stats</div>
-                              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                                {p.speed            && <span className="tag tag-gray">Speed: {p.speed} ft</span>}
-                                {p.passivePerception && <span className="tag tag-gray">Passive Perc: {p.passivePerception}</span>}
-                                {p.profBonus        && <span className="tag tag-gray">Prof: +{p.profBonus}</span>}
-                              </div>
-                            </div>
-
-                            {/* Spell slots */}
-                            {p.spellSlots && Object.values(p.spellSlots).some(v => v > 0) && (
-                              <div>
-                                <div className="section-heading" style={{ marginTop: 0 }}>Spell Slots</div>
-                                <div className="spell-slots-grid">
-                                  {Object.entries(p.spellSlots).map(([lvl, count]) =>
-                                    count > 0 ? (
-                                      <div className="slot-level" key={lvl}>
-                                        <span className="slot-level-label">Lvl {lvl}</span>
-                                        <div className="slot-pips">
-                                          {Array.from({ length: count }).map((_, i) => (
-                                            <div className="slot-pip" key={i} />
-                                          ))}
-                                        </div>
-                                      </div>
-                                    ) : null
-                                  )}
-                                </div>
-                              </div>
-                            )}
-
-                            {/* Notes */}
-                            {p.notes && (
-                              <div>
-                                <div className="section-heading" style={{ marginTop: 0 }}>Notes</div>
-                                <p style={{ fontSize: 12, color: 'var(--text2)', lineHeight: 1.6 }}>{p.notes}</p>
-                              </div>
-                            )}
-                          </div>
+                          <div className="section-heading" style={{ marginTop: 0 }}>DM Notes</div>
+                          <p style={{ fontSize: 12, color: 'var(--text2)', lineHeight: 1.6, whiteSpace: 'pre-wrap' }}>{p.notes || 'No notes.'}</p>
                         </div>
                       </td>
                     </tr>
                   )}
-                </>
+                </Fragment>
               ))}
             </tbody>
           </table>

@@ -1,4 +1,5 @@
-import { useState, useRef, useCallback, useEffect } from 'react';
+import { useState, useRef, useEffect } from 'react';
+import { isPlayer, isDefeated, playerDetails, wholePositive, turnContext, makeExpiration, expirationLabel, conditionLabel, expireAtBoundary, forwardTurn, applyHealth, canUndoHealth, groupCombatLog } from '../utils/combatTracking';
 import Modal from '../components/Modal';
 import MonsterForm from '../components/MonsterForm';
 import SpellcastingBlock from '../components/SpellcastingBlock';
@@ -166,30 +167,18 @@ function clampRechargeState(c, abilities) {
   };
 }
 
-function buildCombatants(entries) {
+function buildCombatants(entries, roster = []) {
   const result = [];
   for (const entry of entries) {
     if (entry.type === 'player') {
-      const p = entry.player;
+      const p = playerDetails(roster.find(player => player.id === entry.sourceId) ?? entry.player ?? { name: entry.name });
       result.push({
         id: `${entry.id}-0`,
         sourceId: entry.sourceId,
         type: 'player',
-        name: p.name,
-        maxHp: p.hp ?? 10,
-        damage: 0,
-        tempHp: 0,
-        ac: p.ac ?? 10,
-        speed: p.speed ?? 30,
+        ...p,
         initiative: null,
-        initMod: dexMod(p.abilities) + (p.initiativeMod ?? 0),
-        conditions: [],          // now: array of { id, turns } objects
-        spellSlots: p.spellSlots ? JSON.parse(JSON.stringify(p.spellSlots)) : null,
-        usedSlots: {},
-        attacks: p.attacks ?? [],
-        spells: p.spells ?? [],
-        notes: p.notes ?? '',
-        abilities: p.abilities ?? null,
+        conditions: [],
         expanded: false,
       });
     } else if (entry.type === 'monster') {
@@ -332,76 +321,113 @@ function combatantToMonster(c) {
 // ─── Sub-components ───────────────────────────────────────────────────────────
 
 // condition is now { id, turns } — turns === null means indefinite
-function ConditionChip({ condition, onRemove }) {
-  const def = CONDITIONS.find(c => c.id === condition.id) ?? { label: condition.id, color: '#666', bg: '#eee' };
-  const label = condition.turns != null ? `${def.label} (${condition.turns} Turns)` : def.label;
+const EXTRA_EFFECTS = [
+  { id: 'concentrating', label: 'Concentrating', color: '#2563eb', bg: '#dbeafe' },
+  { id: 'surprised', label: 'Surprised', color: '#b45309', bg: '#fef3c7' },
+  { id: 'downed', label: 'Downed', color: '#b91c1c', bg: '#fee2e2' },
+];
+const EFFECT_DEFS = [...CONDITIONS, ...EXTRA_EFFECTS];
+
+function ConditionChip({ condition, combatants, affectedId, onRemove }) {
+  const def = EFFECT_DEFS.find(c => c.id === condition.id) ?? { label: condition.label ?? condition.id, color: '#5b21b6', bg: '#ede9fe' };
+  const detail = expirationLabel(condition.expiration, combatants, affectedId);
+  const title = [conditionLabel(condition), detail, condition.notes].filter(Boolean).join(' · ');
   return (
-    <span className="condition-chip" style={{ background: def.bg, color: def.color }} title={def.label}>
-      {label}
-      {onRemove && (
-        <span style={{ marginLeft: 2, cursor: 'pointer', opacity: 0.7, fontSize: 10 }}
-          onClick={e => { e.stopPropagation(); onRemove(condition.id); }}>×</span>
-      )}
+    <span className="condition-chip" style={{ background: def.bg, color: def.color }} title={title}>
+      {conditionLabel(condition)}
+      {condition.expiration && <span style={{ opacity: 0.8 }}> ⏱</span>}
+      {onRemove && <button className="effect-remove" type="button" title={`Remove ${conditionLabel(condition)}`} aria-label={`Remove ${conditionLabel(condition)}`} onClick={e => { e.stopPropagation(); onRemove(condition.id); }}>×</button>}
     </span>
   );
 }
 
-// Single "Turns:" field above the pill grid; blank = indefinite
-function ConditionToggleGrid({ active, onToggle }) {
-  const [pendingTurns, setPendingTurns] = useState('');
+const DEFAULT_EXPIRATION = { mode: 'manual', duration: '1', unit: 'rounds', targetId: '' };
+function validExpiration(config, combatants, affectedId) {
+  return (config.mode !== 'duration' || !!wholePositive(config.duration)) &&
+    (!config.mode.endsWith('-other') || combatants.some(x => x.id === config.targetId && x.id !== affectedId));
+}
 
-  function isActive(condId) {
-    return active.some(c => c.id === condId);
+function ExpiryFields({ config, combatants, affectedId, onChange }) {
+  const { mode, duration, unit, targetId } = config;
+  const other = mode.endsWith('-other');
+  return <>
+      <label className="field-label">Next effect expires</label>
+      <select aria-label="Next effect expires" value={mode} onChange={e => onChange({ mode: e.target.value })} style={{ marginBottom: 6 }}>
+        <option value="manual">Manually removed</option>
+        <option value="duration">After a duration</option>
+        <option value="current-end">End of current turn</option>
+        <option value="start-own">Start of affected creature’s next turn</option>
+        <option value="end-own">End of affected creature’s next turn</option>
+        <option value="start-other">Start of another creature’s next turn</option>
+        <option value="end-other">End of another creature’s next turn</option>
+      </select>
+      {mode === 'duration' && <div style={{ display: 'flex', gap: 6, marginBottom: 6 }}>
+        <input aria-label="Effect duration" type="number" min={1} value={duration} onChange={e => onChange({ duration: e.target.value })} style={{ width: 70 }} />
+        <select aria-label="Duration unit" value={unit} onChange={e => onChange({ unit: e.target.value })}><option value="rounds">Rounds</option><option value="minutes">In-game minutes</option></select>
+      </div>}
+      {other && <select aria-label="Expiration creature" value={targetId} onChange={e => onChange({ targetId: e.target.value })} style={{ marginBottom: 6 }}>
+        <option value="">Select creature…</option>
+        {combatants.filter(x => x.id !== affectedId).map(x => <option key={x.id} value={x.id}>{x.name}</option>)}
+      </select>}
+  </>;
+}
+
+function ConditionToggleGrid({ c, combatants, onToggle }) {
+  const [mode, setMode] = useState('manual');
+  const [duration, setDuration] = useState('1');
+  const [unit, setUnit] = useState('rounds');
+  const [targetId, setTargetId] = useState('');
+  const [level, setLevel] = useState(() => String(c.conditions?.find(e => e.id === 'exhaustion')?.level ?? 1));
+  const [notes, setNotes] = useState('');
+  const [custom, setCustom] = useState('');
+  const valid = validExpiration({ mode, duration, unit, targetId }, combatants, c.id);
+  const active = c.conditions ?? [];
+  function apply(id, label) {
+    if (active.some(e => e.id === id) && id !== 'exhaustion') { onToggle(c.id, id, null); return; }
+    if (!valid) return;
+    onToggle(c.id, id, { label, mode, duration, unit, targetId, notes: notes.trim(), level: id === 'exhaustion' ? Number(level) : undefined });
+    setNotes('');
   }
-
-  function handleToggle(condId) {
-    if (isActive(condId)) {
-      // removing — pass null to signal removal
-      onToggle(condId, null);
-    } else {
-      // adding — use pendingTurns if set, else null (indefinite)
-      const turns = pendingTurns !== '' ? parseInt(pendingTurns) : null;
-      onToggle(condId, turns);
-    }
+  function renderPill(def) {
+    const entry = active.find(e => e.id === def.id);
+    return (
+      <button key={def.id} type="button" className={`condition-toggle${entry ? ' active' : ''}`}
+        style={entry ? { background: def.color, borderColor: def.color } : {}}
+        disabled={(!entry || def.id === 'exhaustion') && !valid} onClick={() => apply(def.id, def.label)}
+        title={def.id === 'exhaustion' ? 'Set the selected exhaustion level; remove it using the condition chip' : entry ? expirationLabel(entry.expiration, combatants, c.id) : undefined}>
+        {def.label}{entry?.level ? ` ${entry.level}` : ''}{entry?.expiration ? ' ⏱' : ''}
+      </button>
+    );
   }
-
   return (
     <div>
-      {/* Single turns field */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
-        <span style={{ fontSize: 11, fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.06em', color: 'var(--text3)', whiteSpace: 'nowrap' }}>
-          Turns:
-        </span>
-        <input
-          type="number"
-          min={1}
-          placeholder="∞"
-          value={pendingTurns}
-          onChange={e => setPendingTurns(e.target.value)}
-          style={{ width: 64, padding: '3px 8px', fontSize: 12, textAlign: 'center' }}
-          title="How many turns the next condition applied will last (leave blank for indefinite)"
-        />
-        <span style={{ fontSize: 11, color: 'var(--text3)' }}>for next condition applied</span>
+      <ExpiryFields config={{ mode, duration, unit, targetId }} combatants={combatants} affectedId={c.id}
+        onChange={change => {
+          if (change.mode !== undefined) setMode(change.mode);
+          if (change.duration !== undefined) setDuration(change.duration);
+          if (change.unit !== undefined) setUnit(change.unit);
+          if (change.targetId !== undefined) setTargetId(change.targetId);
+        }} />
+      <input type="text" aria-label="Effect notes" placeholder="Effect notes (optional)" value={notes} onChange={e => setNotes(e.target.value)} style={{ marginBottom: 8 }} />
+      <div style={{ display: 'flex', gap: 6, alignItems: 'center', marginBottom: 8 }}>
+        <span className="field-label" style={{ margin: 0 }}>Exhaustion level</span>
+        <select aria-label="Exhaustion level" value={level} onChange={e => setLevel(e.target.value)} style={{ width: 64 }}>
+          {[1,2,3,4,5,6].map(n => <option key={n} value={n}>{n}</option>)}
+        </select>
       </div>
-      {/* Pill grid */}
-      <div className="condition-toggle-grid">
-        {CONDITIONS.map(c => {
-          const active_ = isActive(c.id);
-          const entry = active.find(x => x.id === c.id);
-          return (
-            <button key={c.id}
-              className={`condition-toggle${active_ ? ' active' : ''}`}
-              style={active_ ? { background: c.color, borderColor: c.color } : {}}
-              onClick={() => handleToggle(c.id)}
-            >
-              {c.label}
-              {active_ && entry?.turns != null && (
-                <span style={{ marginLeft: 3, fontSize: 9, opacity: 0.85 }}>({entry.turns}t)</span>
-              )}
-            </button>
-          );
-        })}
+      <div className="condition-toggle-grid">{CONDITIONS.map(renderPill)}</div>
+      <div className="field-label" style={{ marginTop: 10 }}>Other effects</div>
+      <div className="condition-toggle-grid">{EXTRA_EFFECTS.map(renderPill)}</div>
+      <div style={{ display: 'flex', gap: 6, marginTop: 8 }}>
+        <input type="text" aria-label="Custom effect name" value={custom} placeholder="Custom effect" onChange={e => setCustom(e.target.value)} />
+        <button type="button" className="btn btn-ghost btn-sm" disabled={!custom.trim() || !valid || active.some(e => e.id === `custom:${custom.trim().toLowerCase()}`)} onClick={() => { apply(`custom:${custom.trim().toLowerCase()}`, custom.trim()); setCustom(''); }}>+ Add</button>
       </div>
+      {active.length > 0 && <div style={{ display: 'flex', flexDirection: 'column', gap: 5, marginTop: 10 }}>
+        {active.map(effect => <div key={effect.id} style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+          <ConditionChip condition={effect} combatants={combatants} affectedId={c.id} onRemove={id => onToggle(c.id, id, null)} />
+          <span style={{ fontSize: 11, color: 'var(--text3)' }}>{expirationLabel(effect.expiration, combatants, c.id)}{effect.notes ? ` · ${effect.notes}` : ''}</span>
+        </div>)}
+      </div>}
     </div>
   );
 }
@@ -417,23 +443,21 @@ function SlotPips({ total, used, onToggle }) {
   );
 }
 
-function QuickHP({ label, color, sign, c, onUpdate }) {
+function QuickHP({ c, onHealth, onOpenConditions }) {
   const [val, setVal] = useState('');
+  function record(kind) {
+    const amount = wholePositive(val);
+    if (!amount) return;
+    onHealth(c.id, kind, amount);
+    setVal('');
+  }
   return (
-    <div style={{ display: 'flex', gap: 4, flex: 1, alignItems: 'center' }}>
-      <input type="number" min={0} placeholder="0" value={val}
-        onChange={e => setVal(e.target.value)}
-        style={{ flex: 1, padding: '5px 8px', fontSize: 13 }} />
-      <button className="btn btn-ghost btn-sm" style={{ color, flexShrink: 0 }}
-        onClick={() => {
-          const amt = parseInt(val) || 0;
-          if (amt === 0) return;
-          if (sign < 0) onUpdate(c.id, { damage: Math.min(c.maxHp, c.damage + amt) });
-          else onUpdate(c.id, { damage: Math.max(0, c.damage - amt) });
-          setVal('');
-        }}>
-        {label}
-      </button>
+    <div className="quick-health">
+      <input aria-label={`Damage or healing amount for ${c.name}`} type="number" min={1} placeholder="Amount" value={val}
+        onChange={e => setVal(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); record('damage'); } }} />
+      <button type="button" className="btn btn-ghost btn-sm" style={{ color: 'var(--accent)' }} disabled={!wholePositive(val)} onClick={() => record('damage')}>Damage</button>
+      <button type="button" className="btn btn-ghost btn-sm" style={{ color: 'var(--green)' }} disabled={!wholePositive(val)} onClick={() => record('healing')}>Heal</button>
+      <button type="button" className="btn btn-ghost btn-sm" onClick={onOpenConditions}>+ Condition</button>
     </div>
   );
 }
@@ -469,7 +493,34 @@ function AttackRowExpand({ atk, isLast }) {
 
 // ─── Expanded detail panel ────────────────────────────────────────────────────
 
-function CombatantExpand({ c, onUpdate, onToggleSlot, onToggleCondition, onSetSpellUses, onSetRechargeReady }) {
+function DamageTakenInput({ c, onCorrect }) {
+  const [draft, setDraft] = useState(String(c.damage));
+  useEffect(() => { setDraft(String(c.damage)); }, [c.damage]);
+  function commit() {
+    const n = Number(draft);
+    const next = draft !== '' && Number.isSafeInteger(n) ? Math.min(c.maxHp, Math.max(0, n)) : c.damage;
+    setDraft(String(next));
+    if (next !== c.damage) onCorrect(c.id, next);
+  }
+  return <input type="number" className="hp-edit-input" min={0} max={c.maxHp} aria-label={`Correct damage taken for ${c.name}`}
+    value={draft} onChange={e => setDraft(e.target.value)} onBlur={commit}
+    onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur(); }} />;
+}
+function CombatantExpand({ c, combatants, onUpdate, onCorrect, onToggleSlot, onToggleCondition, onSetSpellUses, onSetRechargeReady }) {
+  if (isPlayer(c)) return (
+    <div className="combatant-expand">
+      <div className="expand-grid">
+        <div>
+          <div className="expand-section-title">DM Notes</div>
+          <FormattedText text={c.notes || 'No notes.'} />
+        </div>
+        <div>
+          <div className="expand-section-title">Conditions</div>
+          <ConditionToggleGrid c={c} combatants={combatants} onToggle={onToggleCondition} />
+        </div>
+      </div>
+    </div>
+  );
   const currentHp = c.maxHp - c.damage;
   return (
     <div className="combatant-expand">
@@ -482,12 +533,11 @@ function CombatantExpand({ c, onUpdate, onToggleSlot, onToggleCondition, onSetSp
               <div className="hp-edit-field">
                 <span className="hp-edit-label">Max HP</span>
                 <input type="number" className="hp-edit-input" min={1} value={c.maxHp}
-                  onChange={e => onUpdate(c.id, { maxHp: parseInt(e.target.value) || 1 })} />
+                  onChange={e => { const maxHp = Math.max(1, parseInt(e.target.value) || 1); onUpdate(c.id, { maxHp, damage: Math.min(c.damage, maxHp) }); }} />
               </div>
               <div className="hp-edit-field">
                 <span className="hp-edit-label">Damage Taken</span>
-                <input type="number" className="hp-edit-input" min={0} max={c.maxHp} value={c.damage}
-                  onChange={e => onUpdate(c.id, { damage: Math.max(0, Math.min(c.maxHp, parseInt(e.target.value) || 0)) })} />
+                <DamageTakenInput c={c} onCorrect={onCorrect} />
               </div>
               <div className="hp-edit-field">
                 <span className="hp-edit-label">Current HP</span>
@@ -498,10 +548,7 @@ function CombatantExpand({ c, onUpdate, onToggleSlot, onToggleCondition, onSetSp
                 </div>
               </div>
             </div>
-            <div style={{ marginTop: 10, display: 'flex', gap: 8 }}>
-              <QuickHP label="Damage" color="var(--accent)" sign={-1} c={c} onUpdate={onUpdate} />
-              <QuickHP label="Heal"   color="var(--green)"  sign={+1} c={c} onUpdate={onUpdate} />
-            </div>
+
           </div>
 
           {/* AC — moved above Initiative */}
@@ -559,7 +606,7 @@ function CombatantExpand({ c, onUpdate, onToggleSlot, onToggleCondition, onSetSp
         <div>
           <div className="expand-section">
             <div className="expand-section-title">Conditions</div>
-            <ConditionToggleGrid active={c.conditions} onToggle={(condId, turns) => onToggleCondition(c.id, condId, turns)} />
+            <ConditionToggleGrid c={c} combatants={combatants} onToggle={onToggleCondition} />
           </div>
 
           {c.type === 'monster' && hasDefenses(c.template) && (
@@ -776,15 +823,16 @@ function CombatStrategy({ c, open, onToggle, triggers, onChangeInstance }) {
 
 // ─── Initiative input field ───────────────────────────────────────────────────
 
-function InitInput({ value, onChange, style = {} }) {
+function InitInput({ value, onChange, style = {}, manual = false }) {
   return (
     <input
       type="number"
-      min={1}
+      min={manual ? undefined : 1}
+      step={1}
       placeholder="—"
       value={value}
-      onChange={e => onChange(clampInit(e.target.value))}
-      onBlur={e => { if (e.target.value !== '' && parseInt(e.target.value) < 1) onChange('1'); }}
+      onChange={e => onChange(manual ? e.target.value : clampInit(e.target.value))}
+      onBlur={e => { if (!manual && e.target.value !== '' && parseInt(e.target.value) < 1) onChange('1'); }}
       style={{
         width: 72, textAlign: 'center',
         fontFamily: 'DM Mono, monospace', fontSize: 15, fontWeight: 500,
@@ -1077,7 +1125,8 @@ function ActionModal({ attacker, combatants, onApply, onSpendSpell, onSpendRecha
   const [defenseLines, setDefenseLines] = useState([]); // [{ type, raw, final, response }]
   // Condition flow
   const [conditionId, setConditionId] = useState('');
-  const [conditionTurns, setConditionTurns] = useState('');
+  const [conditionExpiry, setConditionExpiry] = useState(DEFAULT_EXPIRATION);
+  const [conditionLevel, setConditionLevel] = useState('1');
   // Multiattack: how many of this turn's Multiattack attacks have been resolved
   const [maMade, setMaMade] = useState(0);
   // Recharge abilities can hit several targets with one roll (a breath weapon's
@@ -1181,7 +1230,7 @@ function ActionModal({ attacker, combatants, onApply, onSpendSpell, onSpendRecha
   }
 
   const targets  = combatants.filter(c =>
-    c.id !== attacker.id && (c.maxHp - c.damage) > 0 && !(isRecharge && hitTargetIds.includes(c.id)));
+    c.id !== attacker.id && !isDefeated(c) && !(isRecharge && hitTargetIds.includes(c.id)));
   const players  = targets.filter(c => sideOf(c) === 'player');
   const allies   = targets.filter(c => sideOf(c) === 'ally');
   const enemies  = targets.filter(c => sideOf(c) === 'enemy');
@@ -1221,7 +1270,7 @@ function ActionModal({ attacker, combatants, onApply, onSpendSpell, onSpendRecha
   function resetResolve() {
     setDamageVal(''); setHealVal(''); setTempHpVal('');
     setRolledBreakdown(''); setDefenseLines([]);
-    setConditionId(''); setConditionTurns('');
+    setConditionId(''); setConditionExpiry(DEFAULT_EXPIRATION); setConditionLevel('1');
     setSavedHalf(false);
   }
 
@@ -1244,11 +1293,10 @@ function ActionModal({ attacker, combatants, onApply, onSpendSpell, onSpendRecha
     const dmg    = parseInt(damageVal) || 0;
     const heal   = parseInt(healVal) || 0;
     const tmpHp  = parseInt(tempHpVal) || 0;
-    const turns  = conditionId ? (conditionTurns !== '' ? parseInt(conditionTurns) : null) : undefined;
-    if (!selectedTarget) return;
+    if (!selectedTarget || (conditionId && !validExpiration(conditionExpiry, combatants, selectedTarget.id))) return;
     if (isMonsterSpell) onSpendSpell(attacker.id, selectedAction.id, selectedTarget.name);
     spendRechargeOnce(selectedTarget.name);
-    onApply(selectedTarget.id, dmg, heal, tmpHp, selectedAction, attacker, conditionId || null, turns ?? null);
+    onApply(selectedTarget.id, dmg, heal, tmpHp, selectedAction, attacker, conditionId || null, { ...conditionExpiry, level: conditionId === 'exhaustion' ? Number(conditionLevel) : undefined });
     if (isRecharge) {
       if (!dmg && !heal && !tmpHp && !conditionId) {
         onLog?.(`${attacker.name} → ${selectedTarget.name} [${selectedAction.name}]: no effect`);
@@ -1275,7 +1323,7 @@ function ActionModal({ attacker, combatants, onApply, onSpendSpell, onSpendRecha
 
   // ─── Target group renderer ────────────────────────────────────────────────
   function TargetButton({ t }) {
-    const tHp = t.maxHp - t.damage;
+    const tHp = isPlayer(t) ? null : t.maxHp - t.damage;
     const tStatus = hpStatus(tHp, t.maxHp);
     return (
       <button key={t.id}
@@ -1301,15 +1349,15 @@ function ActionModal({ attacker, combatants, onApply, onSpendSpell, onSpendRecha
         <div style={{ flex: 1 }}>
           <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text)' }}>{t.name}</div>
           <div style={{ fontSize: 11, color: 'var(--text3)', fontFamily: 'DM Mono, monospace', marginTop: 1 }}>
-            AC {t.ac} · HP {tHp}/{t.maxHp}
-            {t.conditions.length > 0 && ` · ${t.conditions.map(c => c.id).join(', ')}`}
+            AC {t.ac === '' ? '—' : t.ac ?? '—'}{!isPlayer(t) && ` · HP ${tHp}/${t.maxHp}`}
+            {t.conditions.length > 0 && ` · ${t.conditions.map(conditionLabel).join(', ')}`}
           </div>
         </div>
-        <div style={{ width: 60 }}>
+        {!isPlayer(t) && <div style={{ width: 60 }}>
           <div className="hp-bar-track">
             <div className="hp-bar-fill" style={{ width: `${Math.max(0, tHp / t.maxHp) * 100}%`, background: hpBarColor(tStatus) }} />
           </div>
-        </div>
+        </div>}
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" style={{ color: 'var(--text3)', flexShrink: 0 }}>
           <polyline points="9 18 15 12 9 6" />
         </svg>
@@ -1609,7 +1657,7 @@ function ActionModal({ attacker, combatants, onApply, onSpendSpell, onSpendRecha
                 <div>
                   <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text)' }}>{selectedTarget.name}</div>
                   <div style={{ fontSize: 11, color: 'var(--text3)', fontFamily: 'DM Mono, monospace' }}>
-                    AC {selectedTarget.ac} · HP {selectedTarget.maxHp - selectedTarget.damage}/{selectedTarget.maxHp}
+                    AC {selectedTarget.ac === '' ? '—' : selectedTarget.ac ?? '—'}{!isPlayer(selectedTarget) && ` · HP ${selectedTarget.maxHp - selectedTarget.damage}/${selectedTarget.maxHp}`}
                   </div>
                 </div>
               </div>
@@ -1742,16 +1790,15 @@ function ActionModal({ attacker, combatants, onApply, onSpendSpell, onSpendRecha
                       </option>
                     ))}
                   </select>
-                  <input
-                    type="number"
-                    min={1}
-                    placeholder="turns"
-                    value={conditionTurns}
-                    onChange={e => setConditionTurns(e.target.value)}
-                    style={{ width: 72, textAlign: 'center', fontSize: 13 }}
-                    title="How many turns it lasts (leave blank for indefinite)"
-                  />
                 </div>
+                {conditionId && <div style={{ marginTop: 8 }}>
+                  <ExpiryFields config={conditionExpiry} combatants={combatants} affectedId={selectedTarget.id} onChange={change => setConditionExpiry(prev => ({ ...prev, ...change }))} />
+                  {conditionId === 'exhaustion' && <label className="field-label">Exhaustion level
+                    <select value={conditionLevel} onChange={e => setConditionLevel(e.target.value)}>
+                      {[1,2,3,4,5,6].map(n => <option key={n} value={n}>{n}</option>)}
+                    </select>
+                  </label>}
+                </div>}
               </div>
 
               <div style={{ display: 'flex', gap: 8 }}>
@@ -1763,7 +1810,7 @@ function ActionModal({ attacker, combatants, onApply, onSpendSpell, onSpendRecha
                 <button
                   className="btn btn-accent btn-full"
                   onClick={handleApply}
-                  disabled={!isMonsterSpell && !isRecharge && !damageVal && !healVal && !tempHpVal && !conditionId}
+                  disabled={(!!conditionId && !validExpiration(conditionExpiry, combatants, selectedTarget.id)) || (!isMonsterSpell && !isRecharge && !damageVal && !healVal && !tempHpVal && !conditionId)}
                 >
                   {isMonsterSpell ? 'Cast & Apply' : isRecharge ? (rechargeUsed ? 'Apply · then next target' : 'Use & Apply') : 'Apply'}
                   {inMultiattack && maMade + 1 < maCount ? ` · next attack (${maMade + 2}/${maCount})` : ''}
@@ -1831,7 +1878,7 @@ function InitiativeModeScreen({ encounter, onConfirm, onBack }) {
   const modes = [
     { id: 'individual', label: 'Individual', desc: 'Each monster and ally rolls separately' },
     { id: 'group',      label: 'By Group',   desc: 'All of the same type share one roll' },
-    { id: 'side',       label: 'By Side',    desc: 'Players, allies, and enemies each share one roll' },
+    { id: 'side',       label: 'By Side',    desc: 'Allies and enemies each share one roll; players enter their own totals' },
   ];
   return (
     <div style={{ maxWidth: 400 }}>
@@ -1885,7 +1932,7 @@ function CombatantInitRow({ c, value, roll, onChange, onRoll, isLast }) {
       <div style={{ flex: 1, minWidth: 0 }}>
         <div style={{ fontSize: 13, fontWeight: 500, color: 'var(--text)' }}>{c.name}</div>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0 10px', fontSize: 11, color: 'var(--text3)' }}>
-          {c.initMod !== 0 && <span>mod {fmtMod(c.initMod)}</span>}
+          {!isPlayer(c) && c.initMod !== 0 && <span>mod {fmtMod(c.initMod)}</span>}
           {roll && (
             <span style={{ fontFamily: 'DM Mono, monospace', color: rollColor }}
               title={roll.group ? 'Shared group roll — uses the group\'s best modifier' : 'Individual roll'}>
@@ -1897,15 +1944,15 @@ function CombatantInitRow({ c, value, roll, onChange, onRoll, isLast }) {
           )}
         </div>
       </div>
-      <button
+      {!isPlayer(c) && <button
         className="btn btn-ghost btn-sm"
         style={{ flexShrink: 0 }}
         onClick={onRoll}
         title={`Roll a d20 for ${c.name} and add their modifier (${fmtMod(c.initMod ?? 0)})`}
       >
         🎲 d20
-      </button>
-      <InitInput value={value} onChange={onChange} />
+      </button>}
+      <InitInput value={value} onChange={onChange} manual={isPlayer(c)} />
     </div>
   );
 }
@@ -1928,7 +1975,7 @@ function SideHeader({ label, count, onRollGroup, onSetGroup }) {
           ({count})
         </span>
       </span>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+      {onRollGroup && <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
         <InitInput
           value={val}
           onChange={setVal}
@@ -1949,7 +1996,7 @@ function SideHeader({ label, count, onRollGroup, onSetGroup }) {
         >
           🎲 Roll as Group
         </button>
-      </div>
+      </div>}
     </div>
   );
 }
@@ -1982,6 +2029,7 @@ function InitiativeInputScreen({ combatants, initiativeMode, onStart, onBack }) 
   // Available in every mode, so anyone can re-roll on their own even after a
   // group or side roll.
   function rollOne(c) {
+    if (isPlayer(c)) return;
     const r = rollInit(c.initMod);
     setInits(prev => ({ ...prev, [c.id]: String(r.total) }));
     setRolls(prev => ({ ...prev, [c.id]: { die: r.die, mod: r.mod, group: false } }));
@@ -1992,6 +2040,7 @@ function InitiativeInputScreen({ combatants, initiativeMode, onStart, onBack }) 
   }
 
   function rollSide(sideId) {
+    if (sideId === 'player') return;
     const members = sideMembers(sideId);
     const r = rollGroupInit(members);
     if (r == null) return;
@@ -2044,8 +2093,8 @@ function InitiativeInputScreen({ combatants, initiativeMode, onStart, onBack }) 
         nextRolls[c.id] = { die: r.die, mod: r.mod, group: true };
       });
     } else {
-      // 'side': players, allies, and enemies each share one roll.
-      SIDES.forEach(s => {
+      // 'side': DM-controlled sides share rolls; players always enter totals.
+      SIDES.filter(s => s.id !== 'player').forEach(s => {
         const members = sideMembers(s.id);
         const r = rollGroupInit(members);
         if (r == null) return;
@@ -2059,14 +2108,14 @@ function InitiativeInputScreen({ combatants, initiativeMode, onStart, onBack }) 
     setRolls(nextRolls);
   }
 
-  const allSet = combatants.every(c => inits[c.id] !== '' && parseInt(inits[c.id]) >= 1);
+  const allSet = combatants.length > 0 && combatants.every(c => inits[c.id] !== '' && Number.isSafeInteger(Number(inits[c.id])) && (isPlayer(c) || Number(inits[c.id]) >= 1));
 
   function handleStart() {
     if (!allSet) return;
     // Ties go players → allies → enemies, which also keeps a group that rolled
     // together acting together.
     const sorted = combatants
-      .map(c => ({ ...c, initiative: parseInt(inits[c.id]) }))
+      .map(c => ({ ...c, initiative: Number(inits[c.id]) }))
       .sort((a, b) =>
         (b.initiative - a.initiative) || (SIDE_RANK[sideOf(a)] - SIDE_RANK[sideOf(b)])
       );
@@ -2078,7 +2127,7 @@ function InitiativeInputScreen({ combatants, initiativeMode, onStart, onBack }) 
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16 }}>
         <button className="btn btn-ghost btn-sm" onClick={onBack}>← Back</button>
         <button className="btn btn-ghost btn-sm" onClick={rollAll}>
-          {initiativeMode === 'side' ? '🎲 Roll All Groups' : '🎲 Roll Monster & Ally Initiatives'}
+          {initiativeMode === 'side' ? '🎲 Roll Monster & Ally Groups' : '🎲 Roll Monster & Ally Initiatives'}
         </button>
       </div>
 
@@ -2090,8 +2139,8 @@ function InitiativeInputScreen({ combatants, initiativeMode, onStart, onBack }) 
             <SideHeader
               label={s.label}
               count={members.length}
-              onRollGroup={() => rollSide(s.id)}
-              onSetGroup={val => setSide(s.id, val)}
+              onRollGroup={s.id === 'player' ? null : () => rollSide(s.id)}
+              onSetGroup={s.id === 'player' ? null : val => setSide(s.id, val)}
             />
             <div className="card">
               {members.map((c, i) => (
@@ -2133,6 +2182,7 @@ function InitiativeInputScreen({ combatants, initiativeMode, onStart, onBack }) 
 export default function CombatRunner({
   encounters,
   setEncounters,
+  players,
   monsters,
   setMonsters,
   // All combat state is lifted to App.jsx to persist across tab switches
@@ -2146,6 +2196,7 @@ export default function CombatRunner({
   log, setLog,
 }) {
   const [actionModal, setActionModal] = useState(null);
+  const [conditionEditingId, setConditionEditingId] = useState(null);
   const [addMonsterOpen, setAddMonsterOpen] = useState(false);
   // Full-stat edit of a single instance, and the follow-up "push to library?" prompt
   const [editingCombatant, setEditingCombatant] = useState(null); // combatant object | null
@@ -2156,13 +2207,15 @@ export default function CombatRunner({
   const [dragOverId, setDragOverId] = useState(null);
   const [draggingId, setDraggingId] = useState(null);
 
-  const addLog = useCallback((msg, r) => {
-    setLog(prev => [{ msg, round: r, id: Date.now() + Math.random() }, ...prev].slice(0, 80));
-  }, []);
+  const context = turnContext(combatants[turnIdx], round);
+  function addLog(msg, r = round, details = {}) {
+    const event = { ...context, round: r, ...details, msg, id: Date.now() + Math.random() };
+    setLog(prev => [event, ...prev]);
+  }
 
   function handleSelectEncounter(enc) {
     setSelectedEncounter(enc);
-    setPendingCombatants(buildCombatants(enc.entries));
+    setPendingCombatants(buildCombatants(enc.entries, players));
     setScreen('mode');
   }
 
@@ -2174,8 +2227,8 @@ export default function CombatRunner({
   function handleStartCombat(sortedCombatants) {
     setCombatants(sortedCombatants);
     setRound(1); setTurnIdx(0); setLog([]);
-    addLog('⚔️  Combat started!', 1);
-    if (sortedCombatants[0]) addLog(`${sortedCombatants[0].name}'s turn`, 1);
+    addLog('⚔️  Combat started!', 1, { turnId: null, turnName: 'Combat' });
+    if (sortedCombatants[0]) addLog(`${sortedCombatants[0].name}'s turn`, 1, turnContext(sortedCombatants[0], 1));
     setScreen('combat');
   }
 
@@ -2188,36 +2241,33 @@ export default function CombatRunner({
   }
 
   function nextTurn() {
-    setCombatants(prev => {
-      // Clear actsNextTurn on whoever is about to become active
-      let next = turnIdx + 1;
-      let newRound = round;
-      if (next >= prev.length) { next = 0; newRound = round + 1; addLog(`── Round ${newRound} begins ──`, newRound); }
-      let safety = 0;
-      while (prev[next] && (prev[next].maxHp - prev[next].damage) <= 0 && safety < prev.length) {
-        next = (next + 1) % prev.length;
-        if (next === 0) newRound++;
-        safety++;
+    const next = forwardTurn(combatants, turnIdx, round);
+    if (!next) return;
+    let list = combatants;
+    for (const boundary of next.boundaries) {
+      const result = expireAtBoundary(list, boundary);
+      list = result.combatants;
+      for (const { targetName, effect, context: expiredContext } of result.expired) {
+        addLog(`${targetName}'s ${conditionLabel(effect)} expired`, expiredContext.round, expiredContext);
       }
-      setTurnIdx(next);
-      setRound(newRound);
-      if (prev[next]) addLog(`${prev[next].name}'s turn`, newRound);
-      // Clear actsNextTurn for the combatant now taking their turn, and reset
-      // manual strategy open/closed choices so the new active monster auto-opens.
-      // The new active monster gets a recharge reminder for any spent abilities.
-      return prev.map((c, i) => {
-        let cleared = c.strategyOpen === undefined ? c : { ...c, strategyOpen: undefined };
-        if (i === next && cleared.actsNextTurn) cleared = { ...cleared, actsNextTurn: false };
-        return i === next ? startTurnRecharge(cleared) : endTurnRecharge(cleared);
-      });
-    });
+    }
+    setCombatants(list.map((c, i) => {
+      let cleared = c.strategyOpen === undefined ? c : { ...c, strategyOpen: undefined };
+      if (i === next.index && cleared.actsNextTurn) cleared = { ...cleared, actsNextTurn: false };
+      return i === next.index ? startTurnRecharge(cleared) : endTurnRecharge(cleared);
+    }));
+    setTurnIdx(next.index);
+    setRound(next.round);
+    const nextContext = turnContext(list[next.index], next.round);
+    if (next.round !== round) addLog(`── Round ${next.round} begins ──`, next.round, nextContext);
+    addLog(`${list[next.index].name}'s turn`, next.round, nextContext);
   }
 
   // Step back one turn, mirroring nextTurn: skips downed combatants and drops
   // back a round when wrapping past the top of the order. Never goes earlier
   // than the first turn of round 1.
   function prevTurn() {
-    if (combatants.length === 0) return;
+    if (combatants.length === 0 || combatants.every(isDefeated)) return;
     let prev = turnIdx;
     let newRound = round;
     let safety = 0;
@@ -2225,7 +2275,7 @@ export default function CombatRunner({
       prev -= 1;
       if (prev < 0) { prev = combatants.length - 1; newRound -= 1; }
       safety++;
-    } while ((combatants[prev].maxHp - combatants[prev].damage) <= 0 && safety < combatants.length);
+    } while (isDefeated(combatants[prev]) && safety < combatants.length);
     if (newRound < 1) return;
     setCombatants(list => list.map((c, i) => {
       const cleared = c.strategyOpen === undefined ? c : { ...c, strategyOpen: undefined };
@@ -2233,7 +2283,7 @@ export default function CombatRunner({
     }));
     setTurnIdx(prev);
     setRound(newRound);
-    addLog(`↩ Back to ${combatants[prev].name}'s turn`, newRound);
+    addLog(`↩ Back to ${combatants[prev].name}'s turn (effects are not rewound)`, newRound, turnContext(combatants[prev], newRound));
   }
 
   function updateCombatant(id, changes) {
@@ -2245,31 +2295,69 @@ export default function CombatRunner({
   // left out of target lists. Healing it in the expanded panel brings it back.
   function killCombatant(id) {
     const c = combatants.find(x => x.id === id);
-    if (!c || (c.maxHp - c.damage) <= 0) return;
+    if (!c || isPlayer(c) || isDefeated(c)) return;
     setCombatants(prev => prev.map(x => x.id === id ? { ...x, damage: x.maxHp, tempHp: 0, actsNextTurn: false } : x));
     addLog(`💀 ${c.name} was killed`, round);
   }
 
-  // conditions are now { id, turns } objects
-  function toggleCondition(id, condId, turns) {
-    setCombatants(prev => prev.map(c => {
-      if (c.id !== id) return c;
-      const hasIdx = c.conditions.findIndex(x => x.id === condId);
-      let conditions;
-      if (turns === null && hasIdx >= 0) {
-        // remove
-        conditions = c.conditions.filter(x => x.id !== condId);
-        addLog(`${c.name} lost ${condId}`, round);
-      } else if (hasIdx < 0) {
-        // add
-        conditions = [...c.conditions, { id: condId, turns: turns ?? null }];
-        const turnsStr = turns != null ? ` (${turns} turns)` : '';
-        addLog(`${c.name} gained ${condId}${turnsStr}`, round);
-      } else {
-        return c;
-      }
-      return { ...c, conditions };
-    }));
+  function toggleCondition(id, condId, config) {
+    const c = combatants.find(x => x.id === id);
+    if (!c) return;
+    const existing = c.conditions.find(x => x.id === condId);
+    if (!config) {
+      if (!existing) return;
+      setCombatants(prev => prev.map(x => x.id === id ? { ...x, conditions: x.conditions.filter(e => e.id !== condId) } : x));
+      addLog(`${c.name} lost ${conditionLabel(existing)}`);
+      return;
+    }
+    const effect = {
+      id: condId, label: config.label ?? EFFECT_DEFS.find(e => e.id === condId)?.label ?? condId,
+      level: config.level, notes: config.notes ?? '',
+      expiration: makeExpiration(config, id, context),
+    };
+    setCombatants(prev => prev.map(x => x.id === id ? {
+      ...x, conditions: [...x.conditions.filter(e => e.id !== condId), effect],
+    } : x));
+    addLog(`${c.name} ${existing ? 'updated' : 'gained'} ${conditionLabel(effect)}${effect.expiration ? ` · ${expirationLabel(effect.expiration, combatants, id)}` : ''}`);
+  }
+
+  function healthEvent(target, kind, amount, info = {}) {
+    const result = applyHealth(target, kind, amount);
+    if (!result) return target;
+    const verb = kind === 'damage' ? 'took' : kind === 'healing' ? 'recovered' : 'gained';
+    const unit = kind === 'damage' ? 'damage' : kind === 'healing' ? 'HP' : 'temp HP';
+    const suffix = isPlayer(target) ? ' (player tracks HP)' : ` → ${target.maxHp - result.after.damage} HP${result.after.tempHp ? ` + ${result.after.tempHp} temp HP` : ''}`;
+    addLog(`${info.source ? info.source + ' → ' : ''}${target.name} ${verb} ${result.amount} ${unit}${suffix}`, round, {
+      kind, amount: result.amount, requested: result.requested,
+      targetId: target.id, targetName: target.name,
+      before: result.before, after: result.after, maxHp: target.maxHp,
+      undoable: !!info.undoable,
+    });
+    return result.combatant;
+  }
+
+  function recordHealth(id, kind, amount) {
+    const c = combatants.find(x => x.id === id);
+    if (!c || !wholePositive(amount)) return;
+    const updated = healthEvent(c, kind, amount, { undoable: true });
+    if (!isPlayer(c)) setCombatants(prev => prev.map(x => x.id === id ? { ...x, damage: updated.damage, tempHp: updated.tempHp } : x));
+  }
+
+  function correctDamageTaken(id, damage) {
+    const c = combatants.find(x => x.id === id);
+    if (!c || isPlayer(c) || damage === c.damage) return;
+    updateCombatant(id, { damage });
+    addLog(`${c.name}'s HP corrected to ${c.maxHp - damage}`, round, { kind: 'correction', targetId: id });
+  }
+
+  const latestHealth = log.find(e => ['damage', 'healing', 'temp', 'correction'].includes(e.kind));
+  const undoTarget = combatants.find(c => c.id === latestHealth?.targetId);
+  const undoAvailable = canUndoHealth(latestHealth, undoTarget, context);
+  function undoHealth() {
+    if (!undoAvailable) return;
+    if (latestHealth.before) updateCombatant(undoTarget.id, latestHealth.before);
+    setLog(prev => prev.filter(e => e.id !== latestHealth.id));
+    addLog(`↩ Corrected ${undoTarget.name}'s last ${latestHealth.kind} entry`);
   }
 
   function toggleSlot(id, level) {
@@ -2582,36 +2670,18 @@ export default function CombatRunner({
     setAddMonsterOpen(false);
   }
 
-  // Updated: handles damage, healing, tempHp, and optional condition
-  function onApplyAction(targetId, damage, heal, tempHp, action, attacker, conditionId, conditionTurns) {
-    setCombatants(prev => prev.map(c => {
-      if (c.id !== targetId) return c;
-      let newDamage = c.damage;
-      let newTempHp = c.tempHp ?? 0;
-      if (damage > 0) newDamage = Math.min(c.maxHp, c.damage + damage);
-      if (heal > 0)   newDamage = Math.max(0, newDamage - heal);
-      if (tempHp > 0) newTempHp = Math.max(newTempHp, tempHp); // temp HP doesn't stack, take highest
-
-      let newConditions = [...c.conditions];
-      if (conditionId) {
-        const alreadyHas = newConditions.some(x => x.id === conditionId);
-        if (!alreadyHas) newConditions = [...newConditions, { id: conditionId, turns: conditionTurns }];
-      }
-      return { ...c, damage: newDamage, tempHp: newTempHp, conditions: newConditions };
-    }));
-
+  // The original action picker uses the same event path as quick HP controls.
+  function onApplyAction(targetId, damage, heal, tempHp, action, attacker, conditionId, conditionConfig) {
     const target = combatants.find(c => c.id === targetId);
-    const actionDesc = action?.name ?? 'attack';
-    const parts = [];
-    if (damage > 0) {
-      const targetHpAfter = target ? Math.max(0, (target.maxHp - target.damage) - damage) : 0;
-      parts.push(`${damage} dmg (→ ${targetHpAfter} HP)`);
+    if (!target) return;
+    let updated = target;
+    const source = `${attacker.name} [${action?.name ?? 'Action'}]`;
+    for (const [kind, amount] of [['damage', damage], ['healing', heal], ['temp', tempHp]]) {
+      if (wholePositive(amount)) updated = healthEvent(updated, kind, amount, { source });
     }
-    if (heal > 0) parts.push(`healed ${heal}`);
-    if (tempHp > 0) parts.push(`+${tempHp} temp HP`);
-    if (conditionId) parts.push(`applied ${conditionId}${conditionTurns != null ? ` (${conditionTurns}t)` : ''}`);
-    if (parts.length > 0) {
-      addLog(`${attacker.name} → ${target?.name ?? '?'} [${actionDesc}]: ${parts.join(', ')}`, round);
+    if (!isPlayer(target)) setCombatants(prev => prev.map(c => c.id === targetId ? { ...c, damage: updated.damage, tempHp: updated.tempHp } : c));
+    if (conditionId && (!target.conditions.some(e => e.id === conditionId) || conditionId === 'exhaustion')) {
+      toggleCondition(targetId, conditionId, conditionConfig ?? DEFAULT_EXPIRATION);
     }
   }
 
@@ -2638,15 +2708,13 @@ export default function CombatRunner({
     e.preventDefault();
     const from = dragIdx.current;
     if (from === null || from === idx) return;
-    setCombatants(prev => {
-      const next = [...prev];
-      const [moved] = next.splice(from, 1);
-      next.splice(idx, 0, moved);
-      if (turnIdx === from) setTurnIdx(idx);
-      else if (from < turnIdx && idx >= turnIdx) setTurnIdx(t => t - 1);
-      else if (from > turnIdx && idx <= turnIdx) setTurnIdx(t => t + 1);
-      return next;
-    });
+    const next = [...combatants];
+    const activeId = combatants[turnIdx]?.id;
+    const [moved] = next.splice(from, 1);
+    if (!moved) return;
+    next.splice(idx, 0, moved);
+    setCombatants(next);
+    setTurnIdx(next.findIndex(c => c.id === activeId));
     dragIdx.current = null; setDraggingId(null); setDragOverId(null);
   }
 
@@ -2660,10 +2728,18 @@ export default function CombatRunner({
 
   const activeCombatant = combatants[turnIdx];
   // Going back is possible unless this is the first living combatant's turn in round 1.
-  const canGoBack = round > 1 || combatants.slice(0, turnIdx).some(c => (c.maxHp - c.damage) > 0);
+  const canGoBack = combatants.some(c => !isDefeated(c)) && (round > 1 || combatants.slice(0, turnIdx).some(c => !isDefeated(c)));
+  const conditionTarget = combatants.find(c => c.id === conditionEditingId);
 
   return (
     <div style={{ display: 'flex', gap: 16, alignItems: 'flex-start' }}>
+
+      {conditionTarget && <Modal title={`${conditionTarget.name} — Conditions`} onClose={() => setConditionEditingId(null)}>
+        <ConditionToggleGrid c={conditionTarget} combatants={combatants} onToggle={toggleCondition} />
+        <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 14 }}>
+          <button className="btn btn-accent" onClick={() => setConditionEditingId(null)}>Done</button>
+        </div>
+      </Modal>}
 
       {/* Action modal */}
       {actionModal && (
@@ -2739,7 +2815,7 @@ export default function CombatRunner({
               title={canGoBack ? 'Go back to the previous turn' : 'Already at the first turn of combat'}>
               ← Prev Turn
             </button>
-            <button className="btn btn-accent" onClick={nextTurn}>Next Turn →</button>
+            <button className="btn btn-accent" onClick={nextTurn} disabled={!combatants.some(c => !isDefeated(c))}>Next Turn →</button>
             <button className="btn btn-ghost btn-sm" style={{ color: 'var(--text2)' }} onClick={syncFromLibrary}
               title="Pull the latest library stats into all non-edited instances (preserves current HP & conditions)">
               🔄 Sync
@@ -2752,11 +2828,12 @@ export default function CombatRunner({
         {/* Combatant rows */}
         <div>
           {combatants.map((c, idx) => {
-            const currentHp = c.maxHp - c.damage;
-            const status    = hpStatus(currentHp, c.maxHp);
+            const player = isPlayer(c);
+            const currentHp = player ? null : c.maxHp - c.damage;
+            const status    = player ? null : hpStatus(currentHp, c.maxHp);
             const hpPct     = c.maxHp > 0 ? currentHp / c.maxHp : 0;
             const isActive  = idx === turnIdx;
-            const isDead    = currentHp <= 0;
+            const isDead    = isDefeated(c);
             const showStrategy = c.type === 'monster'
               && (hasStrategy(c.strategy) || !!(c.instanceStrategy && c.instanceStrategy.trim()));
             const triggers  = c.type === 'monster'
@@ -2840,17 +2917,17 @@ export default function CombatRunner({
                     </div>
                     {c.conditions.length > 0 && (
                       <div className="combatant-conditions">
-                        {c.conditions.map(cond => <ConditionChip key={cond.id} condition={cond} />)}
+                        {c.conditions.map(cond => <ConditionChip key={cond.id} condition={cond} combatants={combatants} affectedId={c.id} onRemove={id => toggleCondition(c.id, id, null)} />)}
                       </div>
                     )}
-                    <div className="hp-bar-track" style={{ marginTop: 4 }}>
+                    {!player && <div className="hp-bar-track" style={{ marginTop: 4 }}>
                       <div className="hp-bar-fill"
                         style={{ width: `${Math.max(0, hpPct) * 100}%`, background: hpBarColor(status) }} />
-                    </div>
+                    </div>}
                   </div>
 
                   <div className="combatant-stats">
-                    <div className="combatant-stat">
+                    {!player && <div className="combatant-stat">
                       <span className="combatant-stat-label">HP</span>
                       <span className={`combatant-stat-value ${hpStatusClass(status)}`}>
                         {currentHp}
@@ -2858,12 +2935,15 @@ export default function CombatRunner({
                         {status === 'critical' && ' ☠'}
                       </span>
                       <span className="combatant-stat-sub">/ {c.maxHp}</span>
-                    </div>
+                    </div>}
                     <div className="combatant-stat">
                       <span className="combatant-stat-label">AC</span>
-                      <span className="combatant-stat-value">{c.ac}</span>
+                      <span className="combatant-stat-value">{c.ac === '' ? '—' : c.ac ?? '—'}</span>
                     </div>
-                    <div
+                    {player ? <div className="combatant-stat" title="Passive Perception">
+                      <span className="combatant-stat-label">PP</span>
+                      <span className="combatant-stat-value">{c.passivePerception === '' ? '—' : c.passivePerception ?? '—'}</span>
+                    </div> : <div
                       className="combatant-stat"
                       title={c.type === 'monster' && hasOtherSpeeds(c.template)
                         ? speedText({ speed: c.speed, speeds: c.template.speeds })
@@ -2872,11 +2952,11 @@ export default function CombatRunner({
                       <span className="combatant-stat-label">Speed</span>
                       <span className="combatant-stat-value">{c.speed}</span>
                       <span className="combatant-stat-sub">ft</span>
-                    </div>
+                    </div>}
                   </div>
 
                   {/* Action button */}
-                  <div style={{ borderLeft: '1px solid var(--border)', paddingLeft: 8, paddingRight: 4, display: 'flex', alignItems: 'center' }}>
+                  {!player && <div style={{ borderLeft: '1px solid var(--border)', paddingLeft: 8, paddingRight: 4, display: 'flex', alignItems: 'center' }}>
                     <button
                       className="btn btn-ghost btn-sm"
                       style={{ fontSize: 11, fontWeight: 700, letterSpacing: '0.04em', color: isDead ? 'var(--text3)' : 'var(--text2)' }}
@@ -2895,7 +2975,7 @@ export default function CombatRunner({
                     >
                       Kill
                     </button>
-                  </div>
+                  </div>}
 
                   {c.type === 'monster' && (
                     <div style={{ display: 'flex', alignItems: 'center', paddingLeft: 4 }}>
@@ -2919,6 +2999,8 @@ export default function CombatRunner({
                   </div>
                 </div>
 
+                <QuickHP c={c} onHealth={recordHealth} onOpenConditions={() => setConditionEditingId(c.id)} />
+
                 {isActive && !isDead && (
                   <RechargeReminder
                     c={c}
@@ -2938,7 +3020,7 @@ export default function CombatRunner({
                 )}
 
                 {c.expanded && (
-                  <CombatantExpand c={c} onUpdate={updateCombatant}
+                  <CombatantExpand c={c} combatants={combatants} onUpdate={updateCombatant} onCorrect={correctDamageTaken}
                     onToggleSlot={toggleSlot} onToggleCondition={toggleCondition}
                     onSetSpellUses={setSpellUses} onSetRechargeReady={setRechargeReady} />
                 )}
@@ -2951,17 +3033,28 @@ export default function CombatRunner({
       {/* Combat log — wider */}
       <div style={{ width: 320, flexShrink: 0 }}>
         <div className="combat-log">
-          <div className="combat-log-header">Combat Log</div>
+          <div className="combat-log-header" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+            Combat Log
+            <button className="btn btn-ghost btn-sm" disabled={!undoAvailable} onClick={undoHealth} title="Undo the most recent quick damage or healing entry on this turn">Undo HP</button>
+          </div>
           <div className="combat-log-entries">
             {log.length === 0 && (
               <div style={{ padding: '12px', color: 'var(--text3)', fontSize: 12, fontFamily: 'DM Mono, monospace' }}>
                 No events yet.
               </div>
             )}
-            {log.map(entry => (
-              <div className="log-entry" key={entry.id}>
-                <span className="log-entry-round">R{entry.round} </span>
-                {entry.msg}
+            {groupCombatLog(log).map(group => (
+              <div className="log-turn" key={group.key}>
+                <div className="log-turn-heading"><span className="log-entry-round">R{group.round}</span> {group.turnName === 'Combat' ? 'Combat' : `${group.turnName}'s turn`}</div>
+                {group.totals.length > 0 && <div className="log-turn-totals">
+                  {group.totals.map((total, i) => <div key={i}>
+                    {total.name}: {total.damage > 0 && <span style={{ color: 'var(--accent)' }}>{total.damage} damage</span>}
+                    {total.damage > 0 && total.healing > 0 ? ' · ' : ''}
+                    {total.healing > 0 && <span style={{ color: 'var(--green)' }}>{total.healing} healed</span>}
+                    {!total.damage && !total.healing && '0 HP restored'}
+                  </div>)}
+                </div>}
+                {group.events.map(entry => <div className="log-entry" key={entry.id}>{entry.msg}</div>)}
               </div>
             ))}
           </div>

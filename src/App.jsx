@@ -189,6 +189,7 @@ export default function App() {
             <PlayerRoster
               players={players}
               setPlayers={setPlayers}
+              setEncounters={setEncounters}
               externalEditing={playerEditing}
               setExternalEditing={setPlayerEditing}
             />
@@ -210,6 +211,7 @@ export default function App() {
             <CombatRunner
               encounters={encounters}
               setEncounters={setEncounters}
+              players={players}
               monsters={monsters}
               setMonsters={setMonsters}
               screen={combatScreen}
