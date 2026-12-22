@@ -1,4 +1,6 @@
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useRef, useLayoutEffect } from 'react';
+import { useLocalStorage } from '../hooks/useLocalStorage';
+import { MAX_ADD_BATCH, entryCount, encounterCounts, batchQuantity, addMonsterBatch, partyAddedCount, partyPickerOpen, rememberRecentMonster, filterLibraryScope } from '../utils/encounterBuilder';
 import { playerDetails, updatePlayerSnapshots } from '../utils/combatTracking';
 import Modal from '../components/Modal';
 import MonsterForm from '../components/MonsterForm';
@@ -102,20 +104,59 @@ const IconX = () => (
   </svg>
 );
 
-// ─── Filter Pill ──────────────────────────────────────────────────────────────
+// ─── Compact library controls ──────────────────────────────────────────────────
 
-function FilterPill({ label, active, onClick }) {
+function SectionToggle({ open, onToggle, controls, children }) {
+  return <button type="button" className="builder-section-toggle" aria-expanded={open}
+    aria-controls={controls} onClick={onToggle}>
+    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"
+      style={{ transform: open ? 'rotate(90deg)' : 'none' }}>
+      <polyline points="9 6 15 12 9 18" />
+    </svg>
+    {children}
+  </button>;
+}
+
+function LibraryMonsterRow({ monster: m, alreadyAdded, onPreview, onEdit, onAdd }) {
+  const [draft, setDraft] = useState('1');
+  const count = batchQuantity(draft);
+  function add() {
+    if (!count) return;
+    onAdd(m, count);
+    setDraft('1');
+  }
   return (
-    <button onClick={onClick} style={{
-      padding: '4px 10px', borderRadius: 99,
-      border: `1.5px solid ${active ? 'var(--accent)' : 'var(--border-strong)'}`,
-      background: active ? 'var(--accent-bg)' : 'var(--surface)',
-      color: active ? 'var(--accent-text)' : 'var(--text2)',
-      fontFamily: 'DM Sans, sans-serif', fontSize: 11, fontWeight: 600,
-      cursor: 'pointer', whiteSpace: 'nowrap', transition: 'all 0.12s',
-    }}>
-      {label}
-    </button>
+    <div className="list-row builder-monster-row">
+      <button type="button" className="builder-monster-preview" onClick={() => onPreview(m)} title={m.name}>
+        <span className="combatant-dot dot-monster" style={m.isAlly ? { background: 'var(--green)' } : {}} />
+        <span className="list-row-main">
+          <span className="list-row-title">{m.name}</span>
+          <span className="list-row-sub">
+            {m.isAlly ? 'Ally · ' : ''}{m.type || 'Monster'}
+            {m.cr !== undefined && m.cr !== '' ? ' · CR ' + crLabel(m.cr) : ''}
+            {' · ' + (m.hp ?? '—') + ' HP · ' + (m.ac ?? '—') + ' AC'}
+          </span>
+          {alreadyAdded > 0 && <span className="builder-added-count">{alreadyAdded} in encounter</span>}
+        </span>
+      </button>
+      <div className="builder-monster-controls">
+        <button type="button" className="btn-icon" title={'Edit ' + m.name} aria-label={'Edit ' + m.name} onClick={() => onEdit(m)}><IconEdit /></button>
+        <div className="stepper builder-quantity">
+          <button type="button" className="stepper-btn" aria-label={'Decrease quantity for ' + m.name}
+            disabled={count <= 1} onClick={() => setDraft(String(Math.max(1, count - 1)))}>−</button>
+          <input type="number" inputMode="numeric" min={1} max={MAX_ADD_BATCH} step={1}
+            aria-label={'Quantity for ' + m.name} value={draft}
+            onChange={e => setDraft(e.target.value)}
+            onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); add(); } }}
+            onBlur={() => { if (draft === '') setDraft('1'); }} />
+          <button type="button" className="stepper-btn" aria-label={'Increase quantity for ' + m.name}
+            disabled={count >= MAX_ADD_BATCH} onClick={() => setDraft(String(Math.min(MAX_ADD_BATCH, (count || 1) + 1)))}>+</button>
+        </div>
+        <button type="button" className="btn btn-ghost btn-sm" disabled={!count}
+          aria-label={'Add ' + (count || '') + ' ' + m.name} onClick={add}>+ Add{count > 1 ? ' ' + count : ''}</button>
+      </div>
+    </div>
   );
 }
 
@@ -295,9 +336,7 @@ function EncounterItem({ enc, active, onSelect, onRename, onDuplicate, onDelete 
     setRenaming(false);
   }
 
-  const monsterCount = enc.entries.filter(e => e.type === 'monster' && !e.monster?.isAlly).reduce((s, e) => s + (e.count || 1), 0);
-  const allyCount    = enc.entries.filter(e => e.type === 'monster' && e.monster?.isAlly).reduce((s, e) => s + (e.count || 1), 0);
-  const playerCount  = enc.entries.filter(e => e.type === 'player').length;
+  const { enemies: monsterCount, allies: allyCount, players: playerCount } = encounterCounts(enc.entries);
   const hasContent   = monsterCount > 0 || allyCount > 0 || playerCount > 0;
   const parts = [];
   if (monsterCount > 0) parts.push(`${monsterCount} monster${monsterCount !== 1 ? 's' : ''}`);
@@ -306,6 +345,7 @@ function EncounterItem({ enc, active, onSelect, onRename, onDuplicate, onDelete 
 
   return (
     <div
+      data-active-encounter={active ? 'true' : undefined}
       onClick={() => !renaming && onSelect(enc.id)}
       style={{
         padding: '12px 14px', borderRadius: 'var(--radius-sm)',
@@ -352,10 +392,34 @@ export default function EncounterBuilder({
   players,  setPlayers,
   encounters, setEncounters,
   activeEncounterId, setActiveEncounterId,
+  onRunEncounter, combatActive, combatName,
 }) {
   const [search, setSearch]         = useState('');
   const [filterType, setFilterType] = useState('all');
   const [filterCr, setFilterCr]     = useState('all');
+  const [filterScope, setFilterScope] = useState('all');
+  const [filterRole, setFilterRole] = useState('all');
+  const [recentMonsterIds, setRecentMonsterIds] = useLocalStorage('dnd_builder_recent_monsters', []);
+  const [partyPreference, setPartyPreference] = useLocalStorage('dnd_builder_party_picker', 'auto');
+  const [summaryPartyOpen, setSummaryPartyOpen] = useLocalStorage('dnd_builder_party_summary', false);
+  const encounterScrollRef = useRef(null);
+  const monsterScrollRef = useRef(null);
+  const summaryScrollRef = useRef(null);
+  // Reset only the relevant column when its content context changes. The
+  // encounter list and other column scroll positions remain independent.
+  useLayoutEffect(() => {
+    if (monsterScrollRef.current) monsterScrollRef.current.scrollTop = 0;
+  }, [activeEncounterId, search, filterType, filterCr, filterScope, filterRole]);
+  useLayoutEffect(() => {
+    if (summaryScrollRef.current) summaryScrollRef.current.scrollTop = 0;
+    const pane = encounterScrollRef.current;
+    const selected = pane?.querySelector('[data-active-encounter]');
+    if (!pane || !selected) return;
+    const paneBox = pane.getBoundingClientRect();
+    const itemBox = selected.getBoundingClientRect();
+    if (itemBox.bottom > paneBox.bottom) pane.scrollTop += itemBox.bottom - paneBox.bottom + 4;
+    else if (itemBox.top < paneBox.top) pane.scrollTop -= paneBox.top - itemBox.top + 4;
+  }, [activeEncounterId]);
   const [previewMonster, setPreviewMonster] = useState(null);
   const [monsterEditing, setMonsterEditing] = useState(null);
   const [playerEditing, setPlayerEditing]   = useState(null);
@@ -460,12 +524,10 @@ export default function EncounterBuilder({
     ));
   }
 
-  function addMonster(monster) {
-    updateEntries(entries => {
-      const existing = entries.find(e => e.sourceId === monster.id && e.type === 'monster');
-      if (existing) return entries.map(e => e.id === existing.id ? { ...e, count: (e.count || 1) + 1 } : e);
-      return [...entries, { id: uid(), sourceId: monster.id, type: 'monster', name: monster.name, count: 1, monster }];
-    });
+  function addMonster(monster, quantity = 1) {
+    if (!activeEncounter || !batchQuantity(quantity)) return;
+    updateEntries(entries => addMonsterBatch(entries, monster, quantity, uid()));
+    setRecentMonsterIds(prev => rememberRecentMonster(prev, monster.id));
   }
 
   function addPlayer(player) {
@@ -490,8 +552,8 @@ export default function EncounterBuilder({
   function changeCount(id, delta) {
     updateEntries(entries =>
       entries
-        .map(e => e.id === id ? { ...e, count: Math.max(0, (e.count || 1) + delta) } : e)
-        .filter(e => e.count > 0)
+        .map(e => e.id === id ? { ...e, count: Math.max(0, entryCount(e) + delta) } : e)
+        .filter(e => e.id !== id || e.count > 0)
     );
   }
 
@@ -535,14 +597,23 @@ export default function EncounterBuilder({
   const playerEntries  = entries.filter(e => e.type === 'player');
   const totalXp        = encounterXp(entries);
 
-  const filteredMonsters = monsters.filter(m => {
-    if (!m.name.toLowerCase().includes(search.toLowerCase())) return false;
+  const counts = encounterCounts(entries);
+  const addedParty = partyAddedCount(players, entries);
+  const allPartyAdded = players.length > 0 && addedParty === players.length;
+  const partyOpen = partyPickerOpen(partyPreference, players.length, addedParty);
+  const addedMonsters = new Map();
+  for (const e of monsterEntries) addedMonsters.set(e.sourceId, (addedMonsters.get(e.sourceId) || 0) + entryCount(e));
+  const filteredMonsters = filterLibraryScope(monsters, filterScope, filterRole, recentMonsterIds).filter(m => {
+    if (!m.name.toLowerCase().includes(search.toLowerCase().trim())) return false;
     if (filterType !== 'all' && m.type !== filterType) return false;
     if (!matchesCrFilter(m.cr, filterCr)) return false;
     return true;
   });
 
-  const hasActiveFilters = search !== '' || filterType !== 'all' || filterCr !== 'all';
+  const hasActiveFilters = search !== '' || filterType !== 'all' || filterCr !== 'all' || filterScope !== 'all' || filterRole !== 'all';
+  function clearFilters() {
+    setSearch(''); setFilterType('all'); setFilterCr('all'); setFilterScope('all'); setFilterRole('all');
+  }
 
   return (
     <>
@@ -582,31 +653,33 @@ export default function EncounterBuilder({
         </Modal>
       )}
 
-      <div style={{ display: 'grid', gridTemplateColumns: '260px 1fr 300px', gap: 16, alignItems: 'start' }}>
+      <div className="encounter-builder">
 
         {/* ── Col 1: Encounter list ── */}
-        <div>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
+        <section className="builder-column" aria-label="Encounters">
+          <div className="builder-panel-heading">
             <span className="section-heading" style={{ margin: 0 }}>Encounters</span>
             <button className="btn btn-accent btn-sm" onClick={createEncounter}>+ New</button>
           </div>
-          {encounters.length === 0 ? (
-            <div style={{ fontSize: 12, color: 'var(--text3)', padding: '12px 0' }}>
-              No encounters yet. Click + New to create one.
-            </div>
-          ) : (
-            encounters.map(enc => (
-              <EncounterItem
-                key={enc.id} enc={enc} active={enc.id === activeEncounterId}
-                onSelect={setActiveEncounterId} onRename={renameEncounter}
-                onDuplicate={duplicateEncounter} onDelete={deleteEncounter}
-              />
-            ))
-          )}
-        </div>
+          <div className="builder-scroll builder-encounter-scroll" ref={encounterScrollRef}>
+            {encounters.length === 0 ? (
+              <div style={{ fontSize: 12, color: 'var(--text3)', padding: '12px 0' }}>
+                No encounters yet. Click + New to create one.
+              </div>
+            ) : (
+              encounters.map(enc => (
+                <EncounterItem
+                  key={enc.id} enc={enc} active={enc.id === activeEncounterId}
+                  onSelect={setActiveEncounterId} onRename={renameEncounter}
+                  onDuplicate={duplicateEncounter} onDelete={deleteEncounter}
+                />
+              ))
+            )}
+          </div>
+        </section>
 
         {/* ── Col 2: Library picker ── */}
-        <div>
+        <section className="builder-column builder-library-column" aria-label="Library picker">
           {!activeEncounter ? (
             <div className="card">
               <div className="empty-state">
@@ -616,237 +689,226 @@ export default function EncounterBuilder({
             </div>
           ) : (
             <>
-              {/* Players */}
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
-                <span className="section-heading" style={{ margin: 0 }}>Party Members</span>
-                <div style={{ display: 'flex', gap: 6 }}>
-                  <button className="btn btn-ghost btn-sm" disabled={!players.some(p => !entries.some(e => e.type === 'player' && e.sourceId === p.id))} onClick={addAllPlayers}>+ Add All Players</button>
-                  <button className="btn btn-ghost btn-sm" onClick={() => setPlayerEditing('new')}>+ New Player</button>
-                </div>
-              </div>
-              {players.length === 0 ? (
-                <div className="card" style={{ marginBottom: 16 }}>
-                  <div style={{ padding: '14px 16px' }}>
-                    <span style={{ fontSize: 13, color: 'var(--text3)' }}>No players in your roster yet.</span>
+              {/* Player selection stays available, but does not push the monster search away. */}
+              <div className="builder-party">
+                <div className="builder-panel-heading builder-party-heading">
+                  <SectionToggle open={partyOpen} controls="builder-party-picker" onToggle={() => setPartyPreference(partyOpen ? 'collapsed' : 'expanded')}>
+                    <span>Party Members</span>
+                    <span className={allPartyAdded ? 'tag tag-green' : 'tag tag-gray'}>{addedParty}/{players.length} added</span>
+                  </SectionToggle>
+                  <div className="builder-heading-actions">
+                    <button className="btn btn-ghost btn-sm" disabled={addedParty === players.length} onClick={addAllPlayers}>+ Add All Players</button>
+                    <button className="btn btn-ghost btn-sm" onClick={() => setPlayerEditing('new')}>+ New Player</button>
                   </div>
                 </div>
-              ) : (
-                <div className="card" style={{ marginBottom: 16 }}>
-                  {players.map(p => {
-                    const added = entries.some(e => e.sourceId === p.id && e.type === 'player');
-                    return (
-                      <div className="list-row" key={p.id}>
-                        <div className="combatant-dot dot-player" style={{ flexShrink: 0 }} />
-                        <div className="list-row-main">
-                          <div className="list-row-title">{p.name}</div>
-                          <div className="list-row-sub">
-                            {[p.playerName, p.ac != null && p.ac !== '' ? `AC ${p.ac}` : null, p.passivePerception != null && p.passivePerception !== '' ? `PP ${p.passivePerception}` : null].filter(Boolean).join(' · ')}
-                          </div>
-                        </div>
-                        <button className="btn-icon" title="Edit player"
-                          onClick={() => setPlayerEditing(p)}>
-                          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                            <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
-                            <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" />
-                          </svg>
-                        </button>
-                        <button
-                          className="btn btn-ghost btn-sm"
-                          style={added ? { color: 'var(--text3)', cursor: 'default' } : {}}
-                          onClick={() => !added && addPlayer(p)}
-                          disabled={added}
-                        >
-                          {added ? '✓ Added' : '+ Add'}
-                        </button>
+                <div id="builder-party-picker" className="builder-party-scroll" hidden={!partyOpen}>
+                  {players.length === 0 ? (
+                    <div className="card">
+                      <div style={{ padding: '14px 16px' }}>
+                        <span style={{ fontSize: 13, color: 'var(--text3)' }}>No players in your roster yet.</span>
                       </div>
-                    );
-                  })}
+                    </div>
+                  ) : (
+                    <div className="card">
+                      {players.map(p => {
+                        const added = entries.some(e => e.sourceId === p.id && e.type === 'player');
+                        return (
+                          <div className="list-row" key={p.id}>
+                            <div className="combatant-dot dot-player" style={{ flexShrink: 0 }} />
+                            <div className="list-row-main">
+                              <div className="list-row-title">{p.name}</div>
+                              <div className="list-row-sub">
+                                {[p.playerName, p.ac != null && p.ac !== '' ? `AC ${p.ac}` : null, p.passivePerception != null && p.passivePerception !== '' ? `PP ${p.passivePerception}` : null].filter(Boolean).join(' · ')}
+                              </div>
+                            </div>
+                            <button className="btn-icon" title="Edit player"
+                              onClick={() => setPlayerEditing(p)}>
+                              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
+                                <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" />
+                              </svg>
+                            </button>
+                            <button
+                              className="btn btn-ghost btn-sm"
+                              style={added ? { color: 'var(--text3)', cursor: 'default' } : {}}
+                              onClick={() => !added && addPlayer(p)}
+                              disabled={added}
+                            >
+                              {added ? '✓ Added' : '+ Add'}
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
                 </div>
-              )}
-
-              {/* Monsters */}
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
-                <span className="section-heading" style={{ margin: 0 }}>Monster Library</span>
-                <button className="btn btn-ghost btn-sm" onClick={() => editMonster('new')}>+ New Monster</button>
               </div>
-
-              <div style={{ marginBottom: 10 }}>
-                <div style={{ display: 'flex', gap: 8, marginBottom: 8, alignItems: 'center' }}>
-                  <div className="search-bar" style={{ flex: 1 }}>
+              {/* This toolbar stays outside the result scroller. */}
+              <div className="builder-library-toolbar">
+                <div className="builder-panel-heading">
+                  <span className="section-heading" style={{ margin: 0 }}>Monster Library</span>
+                  <button className="btn btn-ghost btn-sm" onClick={() => editMonster('new')}>+ New Monster</button>
+                </div>
+                <div className="builder-search-row">
+                  <div className="search-bar">
                     <svg className="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                       <circle cx="11" cy="11" r="8" /><path d="m21 21-4.35-4.35" />
                     </svg>
-                    <input type="text" placeholder="Search monsters…" value={search} onChange={e => setSearch(e.target.value)} />
+                    <input type="text" aria-label="Search monsters" placeholder="Search monsters…" value={search} onChange={e => setSearch(e.target.value)} />
                   </div>
-                  {hasActiveFilters && (
-                    <button className="btn btn-ghost btn-sm" style={{ color: 'var(--accent)', flexShrink: 0 }}
-                      onClick={() => { setSearch(''); setFilterType('all'); setFilterCr('all'); }}>
-                      Clear
-                    </button>
+                  {hasActiveFilters && <button className="btn btn-ghost btn-sm" style={{ color: 'var(--accent)' }} onClick={clearFilters}>Clear</button>}
+                </div>
+                <div className="builder-filters">
+                  <select aria-label="Challenge rating" value={filterCr} onChange={e => setFilterCr(e.target.value)}>
+                    {CR_BRACKETS.map(b => <option key={b.value} value={b.value}>{b.label}</option>)}
+                  </select>
+                  <select aria-label="Monster type" value={filterType} onChange={e => setFilterType(e.target.value)}>
+                    {allTypes.map(t => <option key={t} value={t}>{t === 'all' ? 'All Types' : t}</option>)}
+                  </select>
+                  <select aria-label="Monster library scope" value={filterScope} onChange={e => setFilterScope(e.target.value)}>
+                    <option value="all">All Monsters</option><option value="custom">My Monsters</option><option value="recent">Recently Added</option>
+                  </select>
+                  <select aria-label="Monster role" value={filterRole} onChange={e => setFilterRole(e.target.value)}>
+                    <option value="all">All Roles</option><option value="enemy">Enemies</option><option value="ally">Allies</option>
+                  </select>
+                </div>
+              </div>
+              <div className="builder-scroll builder-monster-scroll" ref={monsterScrollRef}>
+                <div className="card">
+                  {filteredMonsters.length === 0 ? (
+                    <div className="empty-state" style={{ padding: 20 }}>{filterScope === 'recent' && !recentMonsterIds?.length ? 'Monsters you add will appear here.' : 'No monsters match your filters.'}</div>
+                  ) : (
+                    filteredMonsters.map(m => <LibraryMonsterRow key={activeEncounter.id + ':' + m.id}
+                      monster={m} alreadyAdded={addedMonsters.get(m.id) || 0}
+                      onPreview={setPreviewMonster} onEdit={editMonster} onAdd={addMonster} />)
                   )}
                 </div>
-                <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap', marginBottom: 6 }}>
-                  {CR_BRACKETS.map(b => (
-                    <FilterPill key={b.value} label={b.label} active={filterCr === b.value}
-                      onClick={() => setFilterCr(filterCr === b.value ? 'all' : b.value)} />
-                  ))}
-                </div>
-                <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
-                  {allTypes.map(t => (
-                    <FilterPill key={t} label={t === 'all' ? 'All Types' : t} active={filterType === t}
-                      onClick={() => setFilterType(filterType === t ? 'all' : t)} />
-                  ))}
-                </div>
-              </div>
-
-              <div className="card">
-                {filteredMonsters.length === 0 ? (
-                  <div className="empty-state" style={{ padding: 20 }}>No monsters match your filters.</div>
-                ) : (
-                  filteredMonsters.map(m => (
-                    <div className="list-row" key={m.id} style={{ cursor: 'pointer' }}
-                      onClick={() => setPreviewMonster(m)}>
-                      <div className="combatant-dot dot-monster"
-                        style={{ flexShrink: 0, ...(m.isAlly ? { background: 'var(--green)' } : {}) }} />
-                      <div className="list-row-main">
-                        <div className="list-row-title">{m.name}</div>
-                        <div className="list-row-sub">
-                          {m.isAlly ? 'Ally · ' : ''}{m.type || 'Monster'}
-                          {m.cr !== undefined && m.cr !== '' ? ` · CR ${crLabel(m.cr)}` : ''}
-                          {` · ${m.hp ?? '—'} HP · ${m.ac ?? '—'} AC`}
-                        </div>
-                      </div>
-                      <button className="btn-icon" title="Edit monster"
-                        onClick={e => { e.stopPropagation(); editMonster(m); }}>
-                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                          <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
-                          <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" />
-                        </svg>
-                      </button>
-                      <button className="btn btn-ghost btn-sm"
-                        onClick={e => { e.stopPropagation(); addMonster(m); }}>
-                        + Add
-                      </button>
-                    </div>
-                  ))
-                )}
               </div>
             </>
           )}
-        </div>
+        </section>
 
         {/* ── Col 3: Active encounter summary ── */}
-        <div style={{ position: 'sticky', top: 20 }}>
+        <section className="builder-column builder-summary-column" aria-label="Active encounter">
           {activeEncounter && (
             <>
-              <div className="section-heading" style={{ marginTop: 0 }}>
-                {activeEncounter.name}
-                {totalXp > 0 && (
-                  <span style={{ float: 'right', fontWeight: 400, textTransform: 'none', letterSpacing: 0, color: 'var(--amber-text)' }}>
-                    ~{totalXp.toLocaleString()} XP
-                  </span>
+              <div className="builder-summary-header">
+                <div className="builder-summary-title">
+                  <span className="section-heading" style={{ margin: 0 }}>{activeEncounter.name}</span>
+                  {totalXp > 0 && <span className="builder-xp">~{totalXp.toLocaleString()} XP</span>}
+                </div>
+                <div className="builder-summary-counts" aria-label="Combatant counts">
+                  <span className="tag tag-blue">Players {counts.players}</span>
+                  <span className="tag tag-red">Enemies {counts.enemies}</span>
+                  <span className="tag tag-green">Allies {counts.allies}</span>
+                </div>
+                {monsterEntries.length > 0 && (
+                  <button className="btn btn-ghost btn-sm" style={{ color: 'var(--accent)' }} onClick={syncActiveFromLibrary}
+                    title="Pull the latest library stats into this encounter's monsters">🔄 Sync from Library</button>
                 )}
               </div>
-              {monsterEntries.length > 0 && (
-                <div style={{ marginBottom: 10 }}>
-                  <button className="btn btn-ghost btn-sm" style={{ color: 'var(--accent)' }}
-                    onClick={syncActiveFromLibrary}
-                    title="Pull the latest library stats into this encounter's monsters">
-                    🔄 Sync from Library
-                  </button>
-                </div>
-              )}
-              {entries.length === 0 ? (
-                <div className="card">
-                  <div className="empty-state" style={{ padding: 28 }}>
-                    <div className="empty-state-icon">⚔️</div>
-                    Add monsters and players from the library.
-                  </div>
-                </div>
-              ) : (
-                <div className="card">
-                  {playerEntries.map(e => (
-                    <div className="list-row" key={e.id}>
-                      <div className="combatant-dot dot-player" style={{ flexShrink: 0 }} />
-                      <div className="list-row-main">
-                        <div className="list-row-title">{e.name}</div>
-                        <div className="list-row-sub">Player</div>
-                      </div>
-                      <button className="btn-icon danger" onClick={() => removeEntry(e.id)} title="Remove"><IconX /></button>
+              <div className="builder-scroll builder-summary-scroll" ref={summaryScrollRef}>
+                {entries.length === 0 ? (
+                  <div className="card">
+                    <div className="empty-state" style={{ padding: 28 }}>
+                      <div className="empty-state-icon">⚔️</div>
+                      Add monsters and players from the library.
                     </div>
-                  ))}
-                  {monsterEntries.map(e => {
-                    const open  = !!strategyOpenIds[e.id];
-                    const plans = countInstancePlans(e);
-                    const libHas = hasStrategy(e.monster?.strategy);
-                    return (
-                      <div key={e.id} style={{ borderBottom: '1px solid var(--border)' }}>
-                        <div className="list-row" style={{ borderBottom: 'none' }}>
-                          <div className="combatant-dot dot-monster"
-                            style={{ flexShrink: 0, ...(e.monster?.isAlly ? { background: 'var(--green)' } : {}) }} />
-                          <div className="list-row-main" style={{ cursor: 'pointer' }}
-                            onClick={() => setPreviewMonster(e.monster)}>
-                            <div className="list-row-title">{e.name}</div>
-                            <div className="list-row-sub">
-                              {e.monster?.isAlly ? 'Ally · ' : ''}CR {crLabel(e.monster?.cr)} · {e.monster?.hp ?? '—'} HP · {e.monster?.ac ?? '—'} AC
-                            </div>
-                          </div>
-                          <div className="list-row-right">
-                            <div className="stepper">
-                              <button className="stepper-btn" onClick={() => changeCount(e.id, -1)}>−</button>
-                              <span className="stepper-val">{e.count}</span>
-                              <button className="stepper-btn" onClick={() => changeCount(e.id, +1)}>+</button>
-                            </div>
-                          </div>
-                          <button className="btn-icon danger" onClick={() => removeEntry(e.id)} title="Remove"><IconX /></button>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => toggleEntryStrategy(e.id)}
-                          style={{
-                            display: 'flex', alignItems: 'center', gap: 6, width: '100%',
-                            padding: '0 12px 8px 30px', border: 'none', background: 'none', cursor: 'pointer',
-                            fontFamily: 'DM Sans, sans-serif', fontSize: 11, fontWeight: 600,
-                            color: open ? 'var(--accent)' : 'var(--text3)',
-                          }}
-                          title="Library strategy and per-creature plans for this encounter"
-                        >
-                          <IconStrategy />
-                          Strategy
-                          {libHas && <span style={{ fontWeight: 400 }}>· library</span>}
-                          {plans > 0 && <span style={{ fontWeight: 400 }}>· {plans} plan{plans !== 1 ? 's' : ''}</span>}
-                          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                            strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"
-                            style={{ marginLeft: 'auto', transform: open ? 'rotate(180deg)' : 'none', transition: 'transform 0.15s' }}>
-                            <polyline points="6 9 12 15 18 9" />
-                          </svg>
-                        </button>
-                        {open && (
-                          <EntryStrategyPanel
-                            entry={e}
-                            onChangeInstance={setInstanceStrategy}
-                            onEditLibrary={() => {
-                              const lib = monsters.find(m => m.id === e.sourceId) ?? e.monster;
-                              editMonster(lib, 'Strategy');
-                            }}
-                          />
-                        )}
-                      </div>
-                    );
-                  })}
-                  <div style={{ padding: '10px 12px', borderTop: '1px solid var(--border)', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                    <span style={{ fontSize: 12, color: 'var(--text3)' }}>
-                      {entries.length} combatant{entries.length !== 1 ? 's' : ''}
-                    </span>
-                    <button className="btn btn-ghost btn-sm" style={{ color: 'var(--accent)' }} onClick={clearEntries}>
-                      Clear all
-                    </button>
                   </div>
+                ) : (
+                  <div className="card">
+                    {playerEntries.length > 0 && <div className="builder-summary-party">
+                      <SectionToggle open={!!summaryPartyOpen} controls="builder-summary-party" onToggle={() => setSummaryPartyOpen(v => !v)}>
+                        <span>Party Members</span><span className="tag tag-blue">{counts.players}</span>
+                      </SectionToggle>
+                      <div id="builder-summary-party" hidden={!summaryPartyOpen}>
+                        {playerEntries.map(e => (
+                          <div className="list-row" key={e.id}>
+                            <div className="combatant-dot dot-player" style={{ flexShrink: 0 }} />
+                            <div className="list-row-main">
+                              <div className="list-row-title">{e.name}</div>
+                              <div className="list-row-sub">Player</div>
+                            </div>
+                            <button className="btn-icon danger" onClick={() => removeEntry(e.id)} aria-label={'Remove ' + e.name} title="Remove"><IconX /></button>
+                          </div>
+                        ))}
+                      </div>
+                    </div>}
+                    {monsterEntries.map(e => {
+                      const open  = !!strategyOpenIds[e.id];
+                      const plans = countInstancePlans(e);
+                      const libHas = hasStrategy(e.monster?.strategy);
+                      return (
+                        <div key={e.id} style={{ borderBottom: '1px solid var(--border)' }}>
+                          <div className="list-row" style={{ borderBottom: 'none' }}>
+                            <div className="combatant-dot dot-monster"
+                              style={{ flexShrink: 0, ...(e.monster?.isAlly ? { background: 'var(--green)' } : {}) }} />
+                            <div className="list-row-main" style={{ cursor: 'pointer' }}
+                              onClick={() => setPreviewMonster(e.monster)}>
+                              <div className="list-row-title">{e.name}</div>
+                              <div className="list-row-sub">
+                                {e.monster?.isAlly ? 'Ally · ' : ''}CR {crLabel(e.monster?.cr)} · {e.monster?.hp ?? '—'} HP · {e.monster?.ac ?? '—'} AC
+                              </div>
+                            </div>
+                            <div className="list-row-right">
+                              <div className="stepper">
+                                <button className="stepper-btn" aria-label={'Remove one ' + e.name} onClick={() => changeCount(e.id, -1)}>−</button>
+                                <span className="stepper-val">{entryCount(e)}</span>
+                                <button className="stepper-btn" aria-label={'Add one ' + e.name} onClick={() => changeCount(e.id, +1)}>+</button>
+                              </div>
+                            </div>
+                            <button className="btn-icon danger" onClick={() => removeEntry(e.id)} title="Remove"><IconX /></button>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => toggleEntryStrategy(e.id)}
+                            style={{
+                              display: 'flex', alignItems: 'center', gap: 6, width: '100%',
+                              padding: '0 12px 8px 30px', border: 'none', background: 'none', cursor: 'pointer',
+                              fontFamily: 'DM Sans, sans-serif', fontSize: 11, fontWeight: 600,
+                              color: open ? 'var(--accent)' : 'var(--text3)',
+                            }}
+                            title="Library strategy and per-creature plans for this encounter"
+                          >
+                            <IconStrategy />
+                            Strategy
+                            {libHas && <span style={{ fontWeight: 400 }}>· library</span>}
+                            {plans > 0 && <span style={{ fontWeight: 400 }}>· {plans} plan{plans !== 1 ? 's' : ''}</span>}
+                            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                              strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"
+                              style={{ marginLeft: 'auto', transform: open ? 'rotate(180deg)' : 'none', transition: 'transform 0.15s' }}>
+                              <polyline points="6 9 12 15 18 9" />
+                            </svg>
+                          </button>
+                          {open && (
+                            <EntryStrategyPanel
+                              entry={e}
+                              onChangeInstance={setInstanceStrategy}
+                              onEditLibrary={() => {
+                                const lib = monsters.find(m => m.id === e.sourceId) ?? e.monster;
+                                editMonster(lib, 'Strategy');
+                              }}
+                            />
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+              <div className="builder-summary-footer">
+                <div className="builder-summary-total">
+                  <span>{counts.total} combatant{counts.total !== 1 ? 's' : ''}</span>
+                  {entries.length > 0 && <button className="btn btn-ghost btn-sm" style={{ color: 'var(--accent)' }} onClick={clearEntries}>Clear all</button>}
                 </div>
-              )}
+                {combatActive && <div className="builder-live-note">Combat in progress{combatName ? ' · ' + combatName : ''}</div>}
+                <button type="button" className="btn btn-accent btn-full" disabled={!combatActive && counts.total === 0}
+                  onClick={() => onRunEncounter(activeEncounter)}>{combatActive ? 'Resume Combat' : 'Run Encounter'}</button>
+              </div>
             </>
           )}
-        </div>
+        </section>
 
       </div>
     </>
