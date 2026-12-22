@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { playerDetails, updatePlayerSnapshots, isDefeated, turnContext, makeExpiration, expireAtBoundary, forwardTurn, applyHealth, canUndoHealth, groupCombatLog } from '../src/utils/combatTracking.js'
+import { playerDetails, updatePlayerSnapshots, isDefeated, turnContext, makeExpiration, expireAtBoundary, forwardTurn, applyHealth, canUndoHealth, groupCombatLog, currentTurnHealthTotals, combatantDisplayRows } from '../src/utils/combatTracking.js'
 
 const player = { id: 'p', type: 'player', name: 'PC', conditions: [] }
 const enemy = { id: 'm', type: 'monster', name: 'Wolf', maxHp: 20, damage: 0, tempHp: 0, conditions: [] }
@@ -110,4 +110,37 @@ test('undo only works for latest compatible quick event on the same turn', () =>
   assert.equal(canUndoHealth(entry, result.combatant, { ...current, round: 2 }), false)
   assert.equal(canUndoHealth({ ...entry, undoable: false }, result.combatant, current), false)
   assert.equal(canUndoHealth({ ...entry, before: null, after: null }, player, current), true)
+})
+
+
+test('inline health totals match the active turn, including undo and actual healing', () => {
+  const event = (kind, amount, targetId, context = current) => ({ ...context, kind, amount, targetId })
+  const damage = event('damage', 7, 'm')
+  const log = [
+    event('damage', 5, 'm', { ...current, round: 2 }),
+    event('damage', 4, 'm', turnContext(third, 1)),
+    event('healing', 3, 'm'), damage, event('damage', 10, 'm'),
+    event('temp', 5, 'm'), event('correction', 0, 'm'),
+    event('damage', 4, 'other'), event('healing', 0, 'p'),
+  ]
+  assert.deepEqual(currentTurnHealthTotals(log, current).get('m'), { damage: 17, healing: 3 })
+  assert.deepEqual(currentTurnHealthTotals(log, current).get('other'), { damage: 4, healing: 0 })
+  assert.deepEqual(currentTurnHealthTotals(log, current).get('p'), { damage: 0, healing: 0 })
+  assert.deepEqual(currentTurnHealthTotals(log.filter(e => e !== damage), current).get('m'), { damage: 10, healing: 3 })
+  assert.deepEqual(currentTurnHealthTotals(log, turnContext(third, 1)).get('m'), { damage: 4, healing: 0 })
+  assert.equal(currentTurnHealthTotals(log, turnContext(third, 2)).size, 0)
+})
+
+test('defeated disclosure preserves initiative indices, active row and revival', () => {
+  const defeated = { ...enemy, damage: enemy.maxHp }
+  const list = [defeated, player, third]
+  assert.deepEqual(combatantDisplayRows(list, 1, false).map(r => r.idx), [0, 1, 2])
+  const grouped = combatantDisplayRows(list, 1, true)
+  assert.deepEqual(grouped.map(r => r.idx), [1, 2, 0])
+  assert.deepEqual(grouped.map(r => r.inDefeatedSection), [false, false, true])
+  assert.deepEqual(combatantDisplayRows(list, 0, true).map(r => r.idx), [0, 1, 2])
+  assert.equal(combatantDisplayRows(list, 0, true).some(r => r.inDefeatedSection), false)
+  const revived = [applyHealth(defeated, 'healing', 1).combatant, player, third]
+  assert.deepEqual(combatantDisplayRows(revived, 1, true).map(r => r.idx), [0, 1, 2])
+  assert.deepEqual(list, [defeated, player, third])
 })

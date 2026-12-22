@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect, useLayoutEffect, Fragment } from 'react';
 import { initiativeQueue, expandCombatant } from '../utils/initiativeNavigation';
-import { isPlayer, isDefeated, playerDetails, wholePositive, turnContext, makeExpiration, expirationLabel, conditionLabel, expireAtBoundary, forwardTurn, applyHealth, canUndoHealth, groupCombatLog } from '../utils/combatTracking';
+import { isPlayer, isDefeated, playerDetails, wholePositive, turnContext, makeExpiration, expirationLabel, conditionLabel, expireAtBoundary, forwardTurn, applyHealth, canUndoHealth, groupCombatLog, currentTurnHealthTotals, combatantDisplayRows } from '../utils/combatTracking';
 import Modal from '../components/Modal';
 import MonsterForm from '../components/MonsterForm';
 import SpellcastingBlock from '../components/SpellcastingBlock';
@@ -498,60 +498,96 @@ function ExpiryFields({ config, combatants, affectedId, onChange }) {
 }
 
 function ConditionToggleGrid({ c, combatants, onToggle }) {
-  const [mode, setMode] = useState('manual');
-  const [duration, setDuration] = useState('1');
-  const [unit, setUnit] = useState('rounds');
-  const [targetId, setTargetId] = useState('');
-  const [level, setLevel] = useState(() => String(c.conditions?.find(e => e.id === 'exhaustion')?.level ?? 1));
+  const [selected, setSelected] = useState(null);
+  const [config, setConfig] = useState(DEFAULT_EXPIRATION);
+  const [keepExpiration, setKeepExpiration] = useState(false);
+  const [level, setLevel] = useState('1');
   const [notes, setNotes] = useState('');
   const [custom, setCustom] = useState('');
-  const valid = validExpiration({ mode, duration, unit, targetId }, combatants, c.id);
   const active = c.conditions ?? [];
-  function apply(id, label) {
-    if (active.some(e => e.id === id) && id !== 'exhaustion') { onToggle(c.id, id, null); return; }
-    if (!valid) return;
-    onToggle(c.id, id, { label, mode, duration, unit, targetId, notes: notes.trim(), level: id === 'exhaustion' ? Number(level) : undefined });
-    setNotes('');
+  const selectedId = selected?.id === 'custom' ? `custom:${custom.trim().toLowerCase()}` : selected?.id;
+  const existing = active.find(e => e.id === selectedId);
+  const valid = !!selected && (selected.id !== 'custom' || (!!custom.trim() && !existing))
+    && (keepExpiration || validExpiration(config, combatants, c.id));
+
+  function select(def) {
+    const entry = active.find(e => e.id === def.id);
+    setSelected(def);
+    setConfig(DEFAULT_EXPIRATION);
+    setKeepExpiration(!!entry?.expiration);
+    setLevel(String(entry?.level ?? 1));
+    setNotes(entry?.notes ?? '');
+    setCustom('');
   }
+
+  function apply() {
+    if (!valid) return;
+    onToggle(c.id, selectedId, {
+      ...config, label: selected.id === 'custom' ? custom.trim() : selected.label,
+      notes: notes.trim(), keepExpiration,
+      level: selectedId === 'exhaustion' ? Number(level) : undefined,
+    });
+    setSelected(null);
+  }
+
+  function remove(id) {
+    onToggle(c.id, id, null);
+    if (selectedId === id) setSelected(null);
+  }
+
   function renderPill(def) {
     const entry = active.find(e => e.id === def.id);
     return (
-      <button key={def.id} type="button" className={`condition-toggle${entry ? ' active' : ''}`}
+      <button key={def.id} type="button" className={`condition-toggle${entry ? ' active' : ''}${selected?.id === def.id ? ' selected' : ''}`}
         style={entry ? { background: def.color, borderColor: def.color } : {}}
-        disabled={(!entry || def.id === 'exhaustion') && !valid} onClick={() => apply(def.id, def.label)}
-        title={def.id === 'exhaustion' ? 'Set the selected exhaustion level; remove it using the condition chip' : entry ? expirationLabel(entry.expiration, combatants, c.id) : undefined}>
+        aria-pressed={selected?.id === def.id} onClick={() => select(def)}
+        title={entry ? 'Active — select to edit' : undefined}>
         {def.label}{entry?.level ? ` ${entry.level}` : ''}{entry?.expiration ? ' ⏱' : ''}
       </button>
     );
   }
+
   return (
-    <div>
-      <ExpiryFields config={{ mode, duration, unit, targetId }} combatants={combatants} affectedId={c.id}
-        onChange={change => {
-          if (change.mode !== undefined) setMode(change.mode);
-          if (change.duration !== undefined) setDuration(change.duration);
-          if (change.unit !== undefined) setUnit(change.unit);
-          if (change.targetId !== undefined) setTargetId(change.targetId);
-        }} />
-      <input type="text" aria-label="Effect notes" placeholder="Effect notes (optional)" value={notes} onChange={e => setNotes(e.target.value)} style={{ marginBottom: 8 }} />
-      <div style={{ display: 'flex', gap: 6, alignItems: 'center', marginBottom: 8 }}>
-        <span className="field-label" style={{ margin: 0 }}>Exhaustion level</span>
-        <select aria-label="Exhaustion level" value={level} onChange={e => setLevel(e.target.value)} style={{ width: 64 }}>
-          {[1,2,3,4,5,6].map(n => <option key={n} value={n}>{n}</option>)}
-        </select>
-      </div>
+    <div className="condition-editor">
+      {active.length > 0 && <div className="condition-editor-active">
+        <div className="field-label">Active effects</div>
+        {active.map(effect => <div key={effect.id} className="condition-editor-active-row">
+          <ConditionChip condition={effect} combatants={combatants} affectedId={c.id} onRemove={remove} />
+          <span className="condition-editor-effect-detail">{expirationLabel(effect.expiration, combatants, c.id)}{effect.notes ? ` · ${effect.notes}` : ''}</span>
+          {effect.id.startsWith('custom:') && <button type="button" className="btn btn-ghost btn-sm" onClick={() => select({ id: effect.id, label: effect.label ?? conditionLabel(effect) })}>Edit</button>}
+        </div>)}
+      </div>}
+
+      <div className="field-label">Select a condition</div>
       <div className="condition-toggle-grid">{CONDITIONS.map(renderPill)}</div>
       <div className="field-label" style={{ marginTop: 10 }}>Other effects</div>
-      <div className="condition-toggle-grid">{EXTRA_EFFECTS.map(renderPill)}</div>
-      <div style={{ display: 'flex', gap: 6, marginTop: 8 }}>
-        <input type="text" aria-label="Custom effect name" value={custom} placeholder="Custom effect" onChange={e => setCustom(e.target.value)} />
-        <button type="button" className="btn btn-ghost btn-sm" disabled={!custom.trim() || !valid || active.some(e => e.id === `custom:${custom.trim().toLowerCase()}`)} onClick={() => { apply(`custom:${custom.trim().toLowerCase()}`, custom.trim()); setCustom(''); }}>+ Add</button>
+      <div className="condition-toggle-grid">
+        {EXTRA_EFFECTS.map(renderPill)}
+        <button type="button" className={`condition-toggle${selected?.id === 'custom' ? ' selected' : ''}`}
+          aria-pressed={selected?.id === 'custom'} onClick={() => select({ id: 'custom', label: 'Custom effect' })}>+ Custom effect</button>
       </div>
-      {active.length > 0 && <div style={{ display: 'flex', flexDirection: 'column', gap: 5, marginTop: 10 }}>
-        {active.map(effect => <div key={effect.id} style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
-          <ConditionChip condition={effect} combatants={combatants} affectedId={c.id} onRemove={id => onToggle(c.id, id, null)} />
-          <span style={{ fontSize: 11, color: 'var(--text3)' }}>{expirationLabel(effect.expiration, combatants, c.id)}{effect.notes ? ` · ${effect.notes}` : ''}</span>
-        </div>)}
+
+      {selected && <div className="condition-editor-options">
+        <div className="condition-editor-selection">{existing ? 'Edit' : 'Add'} {selected.label}</div>
+        {selected.id === 'custom' && <input type="text" aria-label="Custom effect name" value={custom} placeholder="Effect name" onChange={e => setCustom(e.target.value)} />}
+        {selectedId === 'exhaustion' && <div className="condition-editor-level">
+          <label htmlFor="condition-exhaustion-level" className="field-label" style={{ margin: 0 }}>Exhaustion level</label>
+          <select id="condition-exhaustion-level" value={level} onChange={e => setLevel(e.target.value)} style={{ width: 64 }}>
+            {[1,2,3,4,5,6].map(n => <option key={n} value={n}>{n}</option>)}
+          </select>
+        </div>}
+        {existing?.expiration && <label className="condition-editor-keep">
+          <input type="checkbox" checked={keepExpiration} onChange={e => setKeepExpiration(e.target.checked)} /> Keep existing expiration
+        </label>}
+        {!keepExpiration && <ExpiryFields config={config} combatants={combatants} affectedId={c.id} onChange={change => setConfig(prev => ({ ...prev, ...change }))} />}
+        <details key={selected.id}>
+          <summary>{notes ? 'Effect notes' : '+ Effect notes (optional)'}</summary>
+          <input type="text" aria-label="Effect notes" placeholder="Effect notes (optional)" value={notes} onChange={e => setNotes(e.target.value)} />
+        </details>
+        <div className="condition-editor-actions">
+          <button type="button" className="btn btn-ghost btn-sm" onClick={() => setSelected(null)}>Cancel</button>
+          <button type="button" className="btn btn-accent btn-sm" disabled={!valid} onClick={apply}>{existing ? 'Update effect' : 'Apply effect'}</button>
+        </div>
       </div>}
     </div>
   );
@@ -568,7 +604,7 @@ function SlotPips({ total, used, onToggle }) {
   );
 }
 
-function QuickHP({ c, onHealth, onOpenConditions }) {
+function QuickHP({ c, onHealth, onOpenConditions, totals }) {
   const [val, setVal] = useState('');
   function record(kind) {
     const amount = wholePositive(val);
@@ -583,6 +619,12 @@ function QuickHP({ c, onHealth, onOpenConditions }) {
       <button type="button" className="btn btn-ghost btn-sm" style={{ color: 'var(--accent)' }} disabled={!wholePositive(val)} onClick={() => record('damage')}>Damage</button>
       <button type="button" className="btn btn-ghost btn-sm" style={{ color: 'var(--green)' }} disabled={!wholePositive(val)} onClick={() => record('healing')}>Heal</button>
       <button type="button" className="btn btn-ghost btn-sm" onClick={onOpenConditions}>+ Condition</button>
+      {totals && <span className="quick-health-totals" aria-live="polite">
+        This turn: {totals.damage > 0 && <span style={{ color: 'var(--accent)' }}>{totals.damage} damage</span>}
+        {totals.damage > 0 && totals.healing > 0 ? ' · ' : ''}
+        {totals.healing > 0 && <span style={{ color: 'var(--green-text)' }}>{totals.healing} healed</span>}
+        {!totals.damage && !totals.healing && '0 HP restored'}
+      </span>}
     </div>
   );
 }
@@ -631,93 +673,21 @@ function DamageTakenInput({ c, onCorrect }) {
     value={draft} onChange={e => setDraft(e.target.value)} onBlur={commit}
     onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur(); }} />;
 }
-function CombatantExpand({ c, combatants, onUpdate, onCorrect, onToggleSlot, onToggleCondition, onSetSpellUses, onSetRechargeReady }) {
+function CombatantExpand({ c, onUpdate, onCorrect, onToggleSlot, onSetSpellUses, onSetRechargeReady }) {
   if (isPlayer(c)) return (
     <div className="combatant-expand">
-      <div className="expand-grid">
-        <div>
-          <div className="expand-section-title">DM Notes</div>
-          <FormattedText text={c.notes || 'No notes.'} />
-        </div>
-        <div>
-          <div className="expand-section-title">Conditions</div>
-          <ConditionToggleGrid c={c} combatants={combatants} onToggle={onToggleCondition} />
-        </div>
-      </div>
+      <div className="expand-section-title">DM Notes</div>
+      <FormattedText text={c.notes || 'No notes.'} />
     </div>
   );
   const currentHp = c.maxHp - c.damage;
   return (
     <div className="combatant-expand">
       <div className="expand-grid">
-        <div>
-          {/* HP */}
-          <div className="expand-section">
-            <div className="expand-section-title">Hit Points</div>
-            <div className="hp-edit-row">
-              <div className="hp-edit-field">
-                <span className="hp-edit-label">Max HP</span>
-                <input type="number" className="hp-edit-input" min={1} value={c.maxHp}
-                  onChange={e => { const maxHp = Math.max(1, parseInt(e.target.value) || 1); onUpdate(c.id, { maxHp, damage: Math.min(c.damage, maxHp) }); }} />
-              </div>
-              <div className="hp-edit-field">
-                <span className="hp-edit-label">Damage Taken</span>
-                <DamageTakenInput c={c} onCorrect={onCorrect} />
-              </div>
-              <div className="hp-edit-field">
-                <span className="hp-edit-label">Current HP</span>
-                <div style={{ fontFamily: 'DM Mono, monospace', fontSize: 15, fontWeight: 500, padding: '6px 8px',
-                  background: 'var(--surface2)', border: '1px solid var(--border)', borderRadius: 'var(--radius-sm)',
-                  textAlign: 'center', color: hpBarColor(hpStatus(currentHp, c.maxHp)) }}>
-                  {currentHp}
-                </div>
-              </div>
-            </div>
-
-          </div>
-
-          {/* AC — moved above Initiative */}
-          <div className="expand-section" style={{ marginTop: 14 }}>
-            <div className="expand-section-title">Armor Class</div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-              <input
-                type="number"
-                min={1}
-                value={c.ac}
-                onChange={e => onUpdate(c.id, { ac: parseInt(e.target.value) || 10 })}
-                style={{ width: 72, textAlign: 'center', fontFamily: 'DM Mono, monospace', fontSize: 18, fontWeight: 500 }}
-              />
-            </div>
-          </div>
-
-          {/* Other speeds (fly, swim, climb, burrow) */}
-          {c.type === 'monster' && hasOtherSpeeds(c.template) && (
-            <div className="expand-section" style={{ marginTop: 14 }}>
-              <div className="expand-section-title">Speed</div>
-              <div style={{ fontSize: 13, color: 'var(--text2)' }}>
-                {speedText({ speed: c.speed, speeds: c.template.speeds })}
-              </div>
-            </div>
-          )}
-
-          {/* Initiative — read-only */}
-          <div className="expand-section" style={{ marginTop: 14 }}>
-            <div className="expand-section-title">Initiative</div>
-            <div style={{ display: 'flex', alignItems: 'baseline', gap: 8 }}>
-              <span style={{ fontFamily: 'DM Mono, monospace', fontSize: 22, fontWeight: 500, color: 'var(--text)' }}>
-                {c.initiative ?? '—'}
-              </span>
-              {c.initMod !== 0 && (
-                <span style={{ fontSize: 12, color: 'var(--text3)' }}>
-                  (mod {c.initMod >= 0 ? `+${c.initMod}` : c.initMod})
-                </span>
-              )}
-            </div>
-          </div>
-
+        <div className="combat-stat-column">
           {/* Ability scores */}
           {c.abilities && (
-            <div className="expand-section" style={{ marginTop: 14 }}>
+            <div className="expand-section">
               <div className="expand-section-title">Ability Scores</div>
               <AbilityGrid
                 abilities={c.abilities}
@@ -726,23 +696,86 @@ function CombatantExpand({ c, combatants, onUpdate, onCorrect, onToggleSlot, onT
               />
             </div>
           )}
-        </div>
-
-        <div>
-          <div className="expand-section">
-            <div className="expand-section-title">Conditions</div>
-            <ConditionToggleGrid c={c} combatants={combatants} onToggle={onToggleCondition} />
-          </div>
+          {/* Other speeds (fly, swim, climb, burrow) */}
+          {c.type === 'monster' && hasOtherSpeeds(c.template) && (
+            <div className="expand-section">
+              <div className="expand-section-title">Speed</div>
+              <div style={{ fontSize: 13, color: 'var(--text2)' }}>
+                {speedText({ speed: c.speed, speeds: c.template.speeds })}
+              </div>
+            </div>
+          )}
 
           {c.type === 'monster' && hasDefenses(c.template) && (
-            <div className="expand-section" style={{ marginTop: 14 }}>
+            <div className="expand-section">
               <div className="expand-section-title">Skills &amp; Defenses</div>
               <MonsterTraitsBlock monster={c.template} />
             </div>
           )}
 
+          <details className="combat-edit-stats">
+            <summary>Edit stats</summary>
+            {/* HP */}
+            <div className="expand-section">
+              <div className="expand-section-title">Hit Points</div>
+              <div className="hp-edit-row">
+                <div className="hp-edit-field">
+                  <span className="hp-edit-label">Max HP</span>
+                  <input type="number" className="hp-edit-input" min={1} aria-label="Max HP" value={c.maxHp}
+                    onChange={e => { const maxHp = Math.max(1, parseInt(e.target.value) || 1); onUpdate(c.id, { maxHp, damage: Math.min(c.damage, maxHp) }); }} />
+                </div>
+                <div className="hp-edit-field">
+                  <span className="hp-edit-label">Damage Taken</span>
+                  <DamageTakenInput c={c} onCorrect={onCorrect} />
+                </div>
+                <div className="hp-edit-field">
+                  <span className="hp-edit-label">Current HP</span>
+                  <div style={{ fontFamily: 'DM Mono, monospace', fontSize: 15, fontWeight: 500, padding: '6px 8px',
+                    background: 'var(--surface2)', border: '1px solid var(--border)', borderRadius: 'var(--radius-sm)',
+                    textAlign: 'center', color: hpBarColor(hpStatus(currentHp, c.maxHp)) }}>
+                    {currentHp}
+                  </div>
+                </div>
+              </div>
+
+            </div>
+
+            {/* Armor class correction */}
+            <div className="expand-section">
+              <div className="expand-section-title">Armor Class</div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <input
+                  type="number"
+                  min={1}
+                  aria-label="Armor Class"
+                  value={c.ac}
+                  onChange={e => onUpdate(c.id, { ac: parseInt(e.target.value) || 10 })}
+                  style={{ width: 72, textAlign: 'center', fontFamily: 'DM Mono, monospace', fontSize: 18, fontWeight: 500 }}
+                />
+              </div>
+            </div>
+
+            {/* Initiative — read-only */}
+            <div className="expand-section">
+              <div className="expand-section-title">Initiative</div>
+              <div style={{ display: 'flex', alignItems: 'baseline', gap: 8 }}>
+                <span style={{ fontFamily: 'DM Mono, monospace', fontSize: 22, fontWeight: 500, color: 'var(--text)' }}>
+                  {c.initiative ?? '—'}
+                </span>
+                {c.initMod !== 0 && (
+                  <span style={{ fontSize: 12, color: 'var(--text3)' }}>
+                    (mod {c.initMod >= 0 ? `+${c.initMod}` : c.initMod})
+                  </span>
+                )}
+              </div>
+            </div>
+
+          </details>
+        </div>
+
+        <div className="combat-stat-column">
           {(c.attacks?.length > 0 || (c.type === 'monster' && c.template?.multiattack)) && (
-            <div className="expand-section" style={{ marginTop: 14 }}>
+            <div className="expand-section">
               <div className="expand-section-title">Attacks</div>
               <AttacksBlock
                 attacks={c.attacks ?? []}
@@ -755,7 +788,7 @@ function CombatantExpand({ c, combatants, onUpdate, onCorrect, onToggleSlot, onT
           )}
 
           {rechargeAbilitiesOf(c).length > 0 && (
-            <div className="expand-section" style={{ marginTop: 14 }}>
+            <div className="expand-section">
               <div className="expand-section-title">Recharge Abilities</div>
               <RechargeBlock
                 abilities={rechargeAbilitiesOf(c)}
@@ -766,7 +799,7 @@ function CombatantExpand({ c, combatants, onUpdate, onCorrect, onToggleSlot, onT
           )}
 
           {c.spellSlots && Object.values(c.spellSlots).some(v => v > 0) && (
-            <div className="expand-section" style={{ marginTop: 14 }}>
+            <div className="expand-section">
               <div className="expand-section-title">Spell Slots</div>
               <div className="spell-slots-grid">
                 {Object.entries(c.spellSlots).map(([lvl, total]) => {
@@ -784,7 +817,7 @@ function CombatantExpand({ c, combatants, onUpdate, onCorrect, onToggleSlot, onT
           )}
 
           {c.type === 'monster' && c.spells?.length > 0 && (
-            <div className="expand-section" style={{ marginTop: 14 }}>
+            <div className="expand-section">
               <div className="expand-section-title">Spellcasting</div>
               <SpellcastingBlock
                 spellcasting={c.spellcasting}
@@ -797,7 +830,7 @@ function CombatantExpand({ c, combatants, onUpdate, onCorrect, onToggleSlot, onT
           )}
 
           {c.type !== 'monster' && c.spells?.length > 0 && (
-            <div className="expand-section" style={{ marginTop: 14 }}>
+            <div className="expand-section">
               <div className="expand-section-title">Spells</div>
               <div style={{ background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 'var(--radius-sm)', overflow: 'hidden' }}>
                 {c.spells.map((sp, i) => (
@@ -808,7 +841,7 @@ function CombatantExpand({ c, combatants, onUpdate, onCorrect, onToggleSlot, onT
           )}
 
           {c.notes && (
-            <div className="expand-section" style={{ marginTop: 14 }}>
+            <div className="expand-section">
               <div className="expand-section-title">Notes</div>
               <FormattedText text={c.notes} fontSize={12} />
             </div>
@@ -2322,6 +2355,8 @@ export default function CombatRunner({
 }) {
   const [actionModal, setActionModal] = useState(null);
   const [showLog, setShowLog] = useState(false);
+  const [hideDefeated, setHideDefeated] = useState(false);
+  const [defeatedOpen, setDefeatedOpen] = useState(false);
   const [jumpRequest, setJumpRequest] = useState(null);
   const headerRef = useRef(null);
   const rowRefs = useRef(new Map());
@@ -2333,6 +2368,7 @@ export default function CombatRunner({
   function inspectCombatant(id) {
     // Inspecting another creature does not change the active turn or log context.
     setCombatants(prev => expandCombatant(prev, id));
+    if (hideDefeated && id !== combatants[turnIdx]?.id && isDefeated(combatants.find(c => c.id === id))) setDefeatedOpen(true);
     requestJump(id);
   }
 
@@ -2378,6 +2414,7 @@ export default function CombatRunner({
   }
 
   function handleStartCombat(sortedCombatants) {
+    setDefeatedOpen(false);
     setCombatants(expandCombatant(sortedCombatants, sortedCombatants[0]?.id));
     requestJump(sortedCombatants[0]?.id);
     setRound(1); setTurnIdx(0); setLog([]);
@@ -2470,7 +2507,7 @@ export default function CombatRunner({
     const effect = {
       id: condId, label: config.label ?? EFFECT_DEFS.find(e => e.id === condId)?.label ?? condId,
       level: config.level, notes: config.notes ?? '',
-      expiration: makeExpiration(config, id, context),
+      expiration: config.keepExpiration && existing ? existing.expiration : makeExpiration(config, id, context),
     };
     setCombatants(prev => prev.map(x => x.id === id ? {
       ...x, conditions: [...x.conditions.filter(e => e.id !== condId), effect],
@@ -2887,6 +2924,19 @@ export default function CombatRunner({
   // Going back is possible unless this is the first living combatant's turn in round 1.
   const canGoBack = combatants.some(c => !isDefeated(c)) && (round > 1 || combatants.slice(0, turnIdx).some(c => !isDefeated(c)));
   const conditionTarget = combatants.find(c => c.id === conditionEditingId);
+  const healthTotals = currentTurnHealthTotals(log, context);
+  const displayRows = combatantDisplayRows(combatants, turnIdx, hideDefeated);
+  const defeatedCount = displayRows.filter(row => row.inDefeatedSection).length;
+
+  function collapseOthers() {
+    if (!activeCombatant) return;
+    setCombatants(prev => prev.map(c => ({
+      ...c, expanded: c.id === activeCombatant.id,
+      // Keep the active creature's Strategy untouched; collapse other open panels.
+      ...(c.id !== activeCombatant.id ? { strategyOpen: false } : {}),
+    })));
+    requestJump(activeCombatant.id);
+  }
 
   return (
     <div className="combat-runner">
@@ -2978,14 +3028,19 @@ export default function CombatRunner({
         </div>
         <InitiativeCarousel combatants={combatants} turnIdx={turnIdx} round={round}
           selectedId={jumpRequest?.id} onInspect={inspectCombatant} />
+        <div className="combat-list-controls">
+          <button type="button" className="btn btn-ghost btn-sm" onClick={collapseOthers} disabled={!activeCombatant}>Collapse Others</button>
+          <button type="button" className="btn btn-ghost btn-sm" aria-pressed={hideDefeated}
+            onClick={() => { setHideDefeated(v => !v); setDefeatedOpen(false); }}>{hideDefeated ? 'Show all in turn order' : 'Hide Defeated'}</button>
+        </div>
       </div>
 
       <div className={showLog ? 'combat-body with-log' : 'combat-body'}>
       <div className="combatant-list">
 
-        {/* Combatant rows */}
+        {/* Presentation only: indices still refer to the real initiative order. */}
         <div>
-          {combatants.map((c, idx) => {
+          {displayRows.map(({ c, idx, inDefeatedSection }, displayIdx) => {
             const player = isPlayer(c);
             const currentHp = player ? null : c.maxHp - c.damage;
             const status    = player ? null : hpStatus(currentHp, c.maxHp);
@@ -3001,8 +3056,15 @@ export default function CombatRunner({
             const rechargeList = rechargeAbilitiesOf(c);
 
             return (
+              <Fragment key={c.id}>
+              {inDefeatedSection && !displayRows[displayIdx - 1]?.inDefeatedSection && (
+                <button type="button" className="combat-defeated-toggle" aria-expanded={defeatedOpen} onClick={() => setDefeatedOpen(v => !v)}>
+                  {defeatedOpen ? '▾' : '▸'} Defeated ({defeatedCount})
+                </button>
+              )}
               <div
-                key={c.id}
+                key="combatant"
+                hidden={inDefeatedSection && !defeatedOpen}
                 ref={node => { if (node) rowRefs.current.set(c.id, node); else rowRefs.current.delete(c.id); }}
                 className={[
                   'combatant-row',
@@ -3012,18 +3074,18 @@ export default function CombatRunner({
                   draggingId === c.id ? 'dragging' : '',
                   dragOverId === c.id && draggingId !== c.id ? 'drag-over' : '',
                 ].filter(Boolean).join(' ')}
-                onDragOver={e => onRowDragOver(e, idx)}
+                onDragOver={inDefeatedSection ? undefined : e => onRowDragOver(e, idx)}
                 onDragLeave={onRowDragLeave}
-                onDrop={e => onRowDrop(e, idx)}
+                onDrop={inDefeatedSection ? undefined : e => onRowDrop(e, idx)}
               >
                 <div className="combatant-row-main">
 
                   {/* Drag handle */}
                   <div
                     className="drag-handle"
-                    title="Drag to reorder"
-                    draggable
-                    onDragStart={e => onHandleDragStart(e, idx)}
+                    title={inDefeatedSection ? 'Show all in turn order to reorder defeated creatures' : 'Drag to reorder'}
+                    draggable={!inDefeatedSection}
+                    onDragStart={inDefeatedSection ? undefined : e => onHandleDragStart(e, idx)}
                     onDragEnd={onDragEnd}
                   >
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
@@ -3159,7 +3221,7 @@ export default function CombatRunner({
                   </div>
                 </div>
 
-                <QuickHP c={c} onHealth={recordHealth} onOpenConditions={() => setConditionEditingId(c.id)} />
+                <QuickHP c={c} totals={healthTotals.get(c.id)} onHealth={recordHealth} onOpenConditions={() => setConditionEditingId(c.id)} />
 
                 {isActive && !isDead && (
                   <RechargeReminder
@@ -3180,11 +3242,12 @@ export default function CombatRunner({
                 )}
 
                 {c.expanded && (
-                  <CombatantExpand c={c} combatants={combatants} onUpdate={updateCombatant} onCorrect={correctDamageTaken}
-                    onToggleSlot={toggleSlot} onToggleCondition={toggleCondition}
+                  <CombatantExpand c={c} onUpdate={updateCombatant} onCorrect={correctDamageTaken}
+                    onToggleSlot={toggleSlot}
                     onSetSpellUses={setSpellUses} onSetRechargeReady={setRechargeReady} />
                 )}
               </div>
+              </Fragment>
             );
           })}
         </div>

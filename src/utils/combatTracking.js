@@ -140,3 +140,28 @@ export function groupCombatLog(log) {
   }
   return [...groups.values()].map(g => ({ ...g, totals: [...g.totals.values()] }))
 }
+
+// Inline totals use the same event amounts as the combat log, not HP snapshots.
+// Inspecting a different row does not change the active turn's context.
+export function currentTurnHealthTotals(log, context) {
+  const totals = new Map()
+  for (const event of log) {
+    if (event.round !== context.round || event.turnId !== context.turnId ||
+        !['damage', 'healing'].includes(event.kind)) continue
+    if (!totals.has(event.targetId)) totals.set(event.targetId, { damage: 0, healing: 0 })
+    totals.get(event.targetId)[event.kind] += event.amount
+  }
+  return totals
+}
+
+// Group for display without changing initiative or the original drag indices.
+// Keep the active creature in view even if it reaches 0 HP during its turn.
+export function combatantDisplayRows(combatants, activeIndex, hideDefeated) {
+  const rows = combatants.map((c, idx) => ({
+    c, idx, inDefeatedSection: hideDefeated && idx !== activeIndex && isDefeated(c),
+  }))
+  return hideDefeated ? [
+    ...rows.filter(row => !row.inDefeatedSection),
+    ...rows.filter(row => row.inDefeatedSection),
+  ] : rows
+}

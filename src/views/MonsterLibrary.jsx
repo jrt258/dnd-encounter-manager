@@ -1,4 +1,6 @@
-import { useState, useMemo } from 'react';
+import { useState, useMemo, Fragment } from 'react';
+import { useLocalStorage } from '../hooks/useLocalStorage';
+import { filterLibraryScope } from '../utils/encounterBuilder';
 import MonsterForm from '../components/MonsterForm';
 import Modal from '../components/Modal';
 import SpellcastingBlock from '../components/SpellcastingBlock';
@@ -50,39 +52,23 @@ function SortIcon({ col, sortCol, sortDir }) {
   return <span style={{ marginLeft: 4 }}>{sortDir === 'asc' ? '↑' : '↓'}</span>;
 }
 
-function FilterPill({ label, active, onClick }) {
-  return (
-    <button
-      onClick={onClick}
-      style={{
-        padding: '4px 10px',
-        borderRadius: 99,
-        border: `1.5px solid ${active ? 'var(--accent)' : 'var(--border-strong)'}`,
-        background: active ? 'var(--accent-bg)' : 'var(--surface)',
-        color: active ? 'var(--accent-text)' : 'var(--text2)',
-        fontFamily: 'DM Sans, sans-serif',
-        fontSize: 11,
-        fontWeight: 600,
-        cursor: 'pointer',
-        whiteSpace: 'nowrap',
-        transition: 'all 0.12s',
-      }}
-    >
-      {label}
-    </button>
-  );
-}
+const DEFAULT_FILTERS = {
+  search: '', filterType: 'all', filterCr: 'all', filterScope: 'all', filterRole: 'all',
+};
 
 export default function MonsterLibrary({ monsters, setMonsters, externalEditing, setExternalEditing }) {
-  const [search, setSearch]         = useState('');
-  const [editing, setEditing]       = useState(null);
-  const [expanded, setExpanded]     = useState(null);
-  const [sortCol, setSortCol]       = useState('name');
-  const [sortDir, setSortDir]       = useState('asc');
-  const [filterType, setFilterType] = useState('all');
-  const [filterCr, setFilterCr]     = useState('all');
-  const [filterAlly, setFilterAlly] = useState(false);
-  const [editTab, setEditTab]       = useState('Stats');   // tab the edit form opens on
+  const [filters, setFilters] = useLocalStorage('dnd_monster_library_filters', DEFAULT_FILTERS);
+  const { search, filterType, filterCr, filterScope, filterRole } = { ...DEFAULT_FILTERS, ...filters };
+  const [sort, setSort] = useLocalStorage('dnd_monster_library_sort', { col: 'name', dir: 'asc' });
+  const sortCol = filterScope === 'recent' ? sort.recentCol ?? 'recent' : sort.col;
+  const sortDir = filterScope === 'recent' ? sort.recentDir ?? 'asc' : sort.dir;
+  const [recentIds] = useLocalStorage('dnd_builder_recent_monsters', []);
+  const [editing, setEditing] = useState(null);
+  const [expanded, setExpanded] = useState(null);
+  const [editTab, setEditTab] = useState('Stats');   // tab the edit form opens on
+  function changeFilter(key, value) {
+    setFilters(prev => ({ ...DEFAULT_FILTERS, ...prev, [key]: value }));
+  }
 
   const allTypes = useMemo(() => {
     const types = [...new Set(monsters.map(m => m.type).filter(Boolean))].sort();
@@ -97,8 +83,8 @@ export default function MonsterLibrary({ monsters, setMonsters, externalEditing,
   };
 
   function handleSort(col) {
-    if (sortCol === col) setSortDir(d => d === 'asc' ? 'desc' : 'asc');
-    else { setSortCol(col); setSortDir('asc'); }
+    const dir = sortCol === col && sortDir === 'asc' ? 'desc' : 'asc';
+    setSort(prev => filterScope === 'recent' ? { ...prev, recentCol: col, recentDir: dir } : { ...prev, col, dir });
   }
 
   // Build an editable copy of a monster. It has no id yet (one is assigned on save),
@@ -143,15 +129,15 @@ export default function MonsterLibrary({ monsters, setMonsters, externalEditing,
     if (expanded === id) setExpanded(null);
   }
 
-  const filtered = monsters
+  const filtered = filterLibraryScope(monsters, filterScope, filterRole, recentIds)
     .filter(m => {
       if (!m.name.toLowerCase().includes(search.toLowerCase())) return false;
       if (filterType !== 'all' && m.type !== filterType) return false;
       if (!matchesCrFilter(m.cr, filterCr)) return false;
-      if (filterAlly && !m.isAlly) return false;
       return true;
     })
     .sort((a, b) => {
+      if (sortCol === 'recent') return 0; // Keep the shared recent-add order.
       let va, vb;
       if (sortCol === 'cr')   { va = crNumber(a.cr); vb = crNumber(b.cr); }
       else if (sortCol === 'hp' || sortCol === 'ac') { va = a[sortCol] ?? 0; vb = b[sortCol] ?? 0; }
@@ -161,12 +147,12 @@ export default function MonsterLibrary({ monsters, setMonsters, externalEditing,
       return 0;
     });
 
-  const hasActiveFilters = filterType !== 'all' || filterCr !== 'all' || search !== '' || filterAlly;
+  const hasActiveFilters = filterType !== 'all' || filterCr !== 'all' || search !== '' || filterScope !== 'all' || filterRole !== 'all';
 
   return (
-    <>
+    <div className="monster-library-view">
       {/* ── Toolbar ── */}
-      <div style={{ marginBottom: 12 }}>
+      <div className="monster-library-toolbar">
         <div className="gap-row" style={{ marginBottom: 10 }}>
           <div className="search-bar" style={{ flex: 1 }}>
             <svg className="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor"
@@ -175,9 +161,10 @@ export default function MonsterLibrary({ monsters, setMonsters, externalEditing,
             </svg>
             <input
               type="text"
+              aria-label="Search monsters"
               placeholder="Search monsters…"
               value={search}
-              onChange={e => setSearch(e.target.value)}
+              onChange={e => changeFilter('search', e.target.value)}
             />
           </div>
           <span style={{ fontSize: 12, color: 'var(--text3)', flexShrink: 0 }}>
@@ -187,55 +174,43 @@ export default function MonsterLibrary({ monsters, setMonsters, externalEditing,
             <button
               className="btn btn-ghost btn-sm"
               style={{ color: 'var(--accent)', flexShrink: 0 }}
-              onClick={() => { setSearch(''); setFilterType('all'); setFilterCr('all'); setFilterAlly(false); }}
+              onClick={() => setFilters(DEFAULT_FILTERS)}
             >
               Clear filters
             </button>
           )}
         </div>
 
-        {/* CR filter pills */}
-        <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap', marginBottom: 6 }}>
-          {CR_BRACKETS.map(b => (
-            <FilterPill
-              key={b.value}
-              label={b.label}
-              active={filterCr === b.value}
-              onClick={() => setFilterCr(filterCr === b.value ? 'all' : b.value)}
-            />
-          ))}
-        </div>
-
-        {/* Type filter pills */}
-        <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
-          <FilterPill
-            label="★ Allies"
-            active={filterAlly}
-            onClick={() => setFilterAlly(a => !a)}
-          />
-          {allTypes.map(t => (
-            <FilterPill
-              key={t}
-              label={t === 'all' ? 'All Types' : t}
-              active={filterType === t}
-              onClick={() => setFilterType(filterType === t ? 'all' : t)}
-            />
-          ))}
+        <div className="builder-filters monster-library-filters">
+          <select aria-label="Challenge rating" value={filterCr} onChange={e => changeFilter('filterCr', e.target.value)}>
+            {CR_BRACKETS.map(b => <option key={b.value} value={b.value}>{b.label}</option>)}
+          </select>
+          <select aria-label="Monster type" value={filterType} onChange={e => changeFilter('filterType', e.target.value)}>
+            {allTypes.map(t => <option key={t} value={t}>{t === 'all' ? 'All Types' : t}</option>)}
+          </select>
+          <select aria-label="Monster library scope" value={filterScope} onChange={e => changeFilter('filterScope', e.target.value)}>
+            <option value="all">All Monsters</option><option value="custom">My Monsters</option><option value="recent">Recently Added</option>
+          </select>
+          <select aria-label="Monster role" value={filterRole} onChange={e => changeFilter('filterRole', e.target.value)}>
+            <option value="all">All Roles</option><option value="enemy">Enemies</option><option value="ally">Allies</option>
+          </select>
+          {filterScope === 'recent' && sortCol !== 'recent' && <button type="button" className="btn btn-ghost btn-sm" onClick={() => setSort(prev => ({ ...prev, recentCol: 'recent' }))}>Sort by recency</button>}
         </div>
       </div>
 
       {/* ── Table ── */}
+      <div className="monster-library-table-scroll">
       {filtered.length === 0 ? (
         <div className="card">
           <div className="empty-state">
             <div className="empty-state-icon">🐉</div>
             {monsters.length === 0
               ? 'No monsters yet. Add one to get started.'
-              : 'No monsters match your filters.'}
+              : filterScope === 'recent' && !recentIds?.length ? 'Monsters you add to encounters will appear here.' : 'No monsters match your filters.'}
           </div>
         </div>
       ) : (
-        <div className="card">
+        <div className="card monster-library-table-card">
           <table className="data-table">
             <thead>
               <tr>
@@ -259,7 +234,7 @@ export default function MonsterLibrary({ monsters, setMonsters, externalEditing,
             </thead>
             <tbody>
               {filtered.map(m => (
-                <>
+                <Fragment key={m.id}>
                   <tr
                     key={m.id}
                     className={expanded === m.id ? 'expanded-row' : ''}
@@ -303,11 +278,14 @@ export default function MonsterLibrary({ monsters, setMonsters, externalEditing,
                             </svg>
                           </button>
                         )}
-                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none"
-                          stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"
-                          style={{ color: 'var(--text3)', transform: expanded === m.id ? 'rotate(180deg)' : 'none', transition: 'transform 0.2s', cursor: 'pointer' }}>
-                          <polyline points="6 9 12 15 18 9" />
-                        </svg>
+                        <button type="button" className="btn-icon" aria-label={`${expanded === m.id ? 'Collapse' : 'Preview'} ${m.name}`}
+                          aria-expanded={expanded === m.id} onClick={() => setExpanded(expanded === m.id ? null : m.id)}>
+                          <svg width="13" height="13" viewBox="0 0 24 24" fill="none"
+                            stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"
+                            style={{ transform: expanded === m.id ? 'rotate(180deg)' : 'none', transition: 'transform 0.2s' }}>
+                            <polyline points="6 9 12 15 18 9" />
+                          </svg>
+                        </button>
                       </div>
                     </td>
                   </tr>
@@ -390,12 +368,13 @@ export default function MonsterLibrary({ monsters, setMonsters, externalEditing,
                       </td>
                     </tr>
                   )}
-                </>
+                </Fragment>
               ))}
             </tbody>
           </table>
         </div>
       )}
+      </div>
 
       {effectiveEditing !== null && (
         <Modal
@@ -414,6 +393,6 @@ export default function MonsterLibrary({ monsters, setMonsters, externalEditing,
           />
         </Modal>
       )}
-    </>
+    </div>
   );
 }
